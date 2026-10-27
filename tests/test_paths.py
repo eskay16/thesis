@@ -1,5 +1,5 @@
 import pytest
-from heal.paths import get_path, set_path, flatten
+from heal.paths import get_path, set_path, flatten, fill_path, match_path
 
 
 def test_get_path_top_level():
@@ -50,3 +50,66 @@ def test_flatten():
         "customer.fullName": "Anna",
         "totalAmount": 99.9
     }
+
+ 
+def test_match_path_single_param():
+    assert match_path("/users/{user_id}", "/users/1") == {"user_id": "1"}
+
+
+def test_match_path_param_in_middle():
+    assert match_path("/users/{id}/orders", "/users/5/orders") == {"id": "5"}
+
+
+def test_match_path_two_params():
+    assert match_path("/users/{uid}/orders/{oid}", "/users/5/orders/9") == {"uid": "5", "oid": "9"}
+
+
+def test_match_path_no_params_matches_with_empty_dict():
+     assert match_path("/health", "/health") == {}
+
+
+def test_match_path_different_static_segment():
+    assert match_path("/users/{id}", "/orders/1") is None
+
+
+def test_match_path_extra_prefix_does_not_match():
+    assert match_path("/users/{id}", "/api/v1/users/456") is None
+
+
+def test_match_path_missing_param_does_not_match():
+    assert match_path("/users/{id}", "/users") is None
+
+
+def test_match_path_too_many_segments_does_not_match():
+    assert match_path("/users/{id}", "/users/1/extra") is None
+
+
+def test_fill_path_single_param():
+    assert fill_path("/customers/{user_id}", {"user_id": "1"}) == "/customers/1"
+
+
+def test_fill_path_integer_value():
+    assert fill_path("/customers/{id}", {"id": 1}) == "/customers/1"
+
+
+def test_fill_path_param_in_middle():
+    assert fill_path("/users/{id}/orders", {"id": "5"}) == "/users/5/orders"
+
+
+def test_fill_path_two_params():
+    assert fill_path("/users/{uid}/orders/{oid}", {"uid": "5", "oid": "9"}) == "/users/5/orders/9"
+
+
+def test_fill_path_no_params():
+    assert fill_path("/health", {}) == "/health"
+
+
+def test_fill_path_missing_key_raises():
+    with pytest.raises(KeyError):
+        fill_path("/customers/{user_id}", {"id": "1"})
+
+
+ 
+def test_match_then_fill_renames_endpoint():
+    params = match_path("/users/{user_id}", "/users/42")
+    assert fill_path("/customers/{user_id}", params) == "/customers/42"

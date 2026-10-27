@@ -1,0 +1,16 @@
+provider: customer-service
+consumer_version: 1
+provider_version: 2
+target_url: http://127.0.0.1:8002
+
+endpoints:
+  - method: GET
+    old_path: /users/{user_id}
+    new_path: /customers/{user_id}
+    response_mappings:
+      - old: id
+        new: id
+      - old: customer_name
+        new: customer.fullName
+      - old: amount
+        new: totalAmount

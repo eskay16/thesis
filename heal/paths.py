@@ -31,3 +31,32 @@ def flatten(data):
             flat[key] = value
 
     return flat
+
+def match_path(path, parameter):
+    pathObj= {}
+    pathParameter = path.strip("/").split("/")
+    parameter = parameter.strip("/").split("/")
+    if len(pathParameter) != len(parameter):
+        return None
+    for t_piece, r_piece in zip(pathParameter, parameter):
+        if t_piece.startswith("{") and t_piece.endswith("}"):
+            
+            param_name = t_piece[1:-1]
+            pathObj[param_name] = r_piece
+        elif t_piece != r_piece:
+            return None 
+    return pathObj
+    
+def fill_path(path, object):
+    path = path.split("/")
+    if not isinstance(object, dict) or len(object) < 1:
+        path=  "/".join(path)
+        return path
+    for i, piece in enumerate(path):
+        if piece.startswith("{") and piece.endswith("}"):
+            param_name = piece[1:-1]
+            
+            path[i] = str(object[param_name])
+    path=  "/".join(path)
+    return path
+

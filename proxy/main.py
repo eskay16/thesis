@@ -1,24 +1,38 @@
 from fastapi import FastAPI, HTTPException
 from heal.transform import transform
+from heal.paths import  fill_path, match_path, get_path, set_path
+from heal.mapping import load_mapping
+from pathlib import Path 
 import httpx
 app = FastAPI()
 
-V2_URL = "http://127.0.0.1:8002/customers/"   
-MAPPING = [("id","id"), ("customer_name", "customer.fullName"), ("amount", "totalAmount") ]
+ 
+ROOT_DIR = Path(__file__).resolve().parent.parent
+YAML_PATH = ROOT_DIR / "mappings" / "customer_v1_v2.yaml"
+MAPPING_FILE = load_mapping(YAML_PATH)
+TARGET_URL= MAPPING_FILE["target_url"]
 
+@app.get("/{file_path:path}")
+def get_customer(file_path: str):
+    
+    url = file_path.split("/")[0]
+   
+    for elements in MAPPING_FILE["endpoints"]:
+        if elements["method"] == "GET":
+            params = match_path(elements["old_path"], file_path)
+            if params == None: continue
+            path = fill_path(elements["new_path"], params)
+            response =   httpx.get(TARGET_URL + path)
+            if response.status_code == 200:
+                v2_data = response.json()
+                newData = transform(v2_data, elements["response_mappings"])
+                return newData
+            elif response.status_code == 404:
+                raise HTTPException(status_code=response.status_code, detail="User not found")
+            else:
+                raise HTTPException(status_code=response.status_code, detail="Unexpected status code")
+    raise HTTPException(status_code=404, detail="User not found")            
 
-@app.get("/users/{user_id}")
-def get_customer(user_id: int):
-
-    response =   httpx.get(V2_URL + str(user_id))
-    if response.status_code == 200:
-        data = response.json()
-        newData = transform(data, MAPPING)
-        return newData
-    elif response.status_code == 404:
-        raise HTTPException(status_code=response.status_code, detail="User not found")
-    else:
-        raise HTTPException(status_code=response.status_code, detail="Unexpected status code")
 
 
 

@@ -1,9 +1,9 @@
 from heal.transform import transform
 
 MAPPING = [
-    ("id", "id"),
-    ("customer_name", "customer.fullName"),
-    ("amount", "totalAmount"),
+    {"old": "id", "new": "id"},
+    {"old": "customer_name", "new": "customer.fullName"},
+    {"old": "amount", "new": "totalAmount"},
 ]
 
 V2_ANNA = {"id": 1, "customer": {"fullName": "Anna Smith"}, "totalAmount": 99.9}
@@ -27,7 +27,7 @@ def test_transform_missing_field_becomes_none():
 
 
 def test_transform_can_write_nested_old_paths():
-    mapping = [("customer.name", "fullName")]
+    mapping = [{"old": "customer.name", "new": "fullName"}]
     assert transform({"fullName": "Anna"}, mapping) == {"customer": {"name": "Anna"}}
 
 
