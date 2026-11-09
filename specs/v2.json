@@ -48,7 +48,7 @@
   "components": {
     "schemas": {
       "Customer": {
-        "properties": {
+        "properties": {  
           "fullName": {
             "type": "string",
             "title": "Fullname"

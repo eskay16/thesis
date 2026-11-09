@@ -14,12 +14,10 @@ TARGET_URL= MAPPING_FILE["target_url"]
 
 @app.get("/{file_path:path}")
 def get_customer(file_path: str):
-    
-    url = file_path.split("/")[0]
-   
+       
     for elements in MAPPING_FILE["endpoints"]:
         if elements["method"] == "GET":
-            params = match_path(elements["old_path"], file_path)
+            params = match_path(elements["old_path"],"/" +file_path)
             if params == None: continue
             path = fill_path(elements["new_path"], params)
             response =   httpx.get(TARGET_URL + path)
