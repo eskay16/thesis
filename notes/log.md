@@ -62,3 +62,154 @@ First prototype was a forward proxy built on raw sockets with hand-parsed HTTP. 
   (a reverse proxy sits at the address the consumer already uses);
 - hand-parsing HTTP was fragile (fixed header positions, body assumed on last line);
 - the transformation logic was mixed into networking code and could not be tested on its own.
+
+## Week 4 : Change detection (heal/detect.py)
+
+### Step 0: suspected leading-slash bug in the proxy
+Suspicion: FastAPI passes `file_path` as `users/1` (no leading `/`), so `match_path("/users/{user_id}", file_path)`
+would always fail.
+Result: not a bug. `match_path` calls `.strip("/")` on both arguments, so both forms match:
+```
+match_path('/users/{user_id}', 'users/1')   -> {'user_id': '1'}
+match_path('/users/{user_id}', '/users/1')  -> {'user_id': '1'}
+match_path('/users/{user_id}', 'users')     -> None
+```
+The `"/" + file_path` added in proxy/main.py is redundant but harmless.
+Lesson: reproduce a suspected bug with a test before changing code.
+
+### What detect.py does
+- `resolve_ref(spec, ref)`: follows a local `$ref` such as `#/components/schemas/User`.
+- `flatten_schema(spec, schema)`: turns a response schema into `field path -> type`, following nested `$ref`s.
+- `findSchema(response)`: finds the schema inside a response object (`content -> media type -> schema`).
+- `extract_endpoints(spec)`: returns `(method, path) -> flattened 200-response fields`.
+- `diff_specs(old, new)`: returns `removed_endpoints`, `added_endpoints`, and for endpoints present in both,
+  `removed_fields` / `added_fields`.
+
+Output on the thesis specs:
+```
+extract_endpoints(v1) -> {('get', '/users/{user_id}'): {'id': 'integer', 'customer_name': 'string', 'amount': 'number'}}
+extract_endpoints(v2) -> {('get', '/customers/{customer_id}'): {'id': 'integer', 'customer.fullName': 'string', 'totalAmount': 'number'}}
+diff_specs(v1, v2)    -> removed_endpoints: [('get', '/users/{user_id}')]
+                         added_endpoints:   [('get', '/customers/{customer_id}')]
+                         common_endpoints:  {}
+```
+
+### Tests (tests/test_detect.py)
+22 tests: 18 pass, 4 are marked `xfail(strict=True)` for known bugs (see below). When a bug is fixed, its test
+starts passing, pytest reports it as XPASS and fails the run, which is the reminder to remove the marker.
+Covered: `$ref` resolution, nested and inline flattening, multiple methods on one path, and one test per
+in-scope change type on a shared endpoint (field rename, field relocation, response wrapper). Endpoint rename
+is covered by the v1/v2 specs.
+
+### Comparison with oasdiff
+oasdiff version: 1.37.0
+
+`oasdiff diff specs/v1.json specs/v2.json`
+```
+paths:
+    added:
+        - /customers/{customer_id}
+    deleted:
+        - /users/{user_id}
+endpoints:
+    added:
+        - method: GET
+          path: /customers/{customer_id}
+    deleted:
+        - method: GET
+          path: /users/{user_id}
+components:
+    schemas:
+        added:
+            - Customer
+            - Order
+        deleted:
+            - User
+```
+
+`oasdiff changelog specs/v1.json specs/v2.json`
+```
+4 changes: 1 error, 0 warning, 3 info
+error	[api-path-removed-without-deprecation] at specs/v1.json
+	in API GET /users/{user_id}
+		API path removed without deprecation
+
+info	[api-schema-removed]
+	in components/schemas
+		removed the schema 'User'
+
+info	[api-version-not-bumped]
+	in info
+		a breaking change was detected but the version is still '0.1.0'
+
+info	[endpoint-added] at specs/v2.json
+	in API GET /customers/{customer_id}
+		endpoint added
+```
+
+`oasdiff breaking specs/v1.json specs/v2.json`
+```
+1 changes: 1 error, 0 warning, 0 info
+error	[api-path-removed-without-deprecation] at specs/v1.json
+	in API GET /users/{user_id}
+		API path removed without deprecation
+```
+
+| | oasdiff | heal/detect.py |
+|---|---|---|
+| Endpoint rename | deleted + added, not paired | removed + added, not paired |
+| Field changes | only schema names (User deleted; Customer, Order added) | field paths and types per endpoint (`$ref`s resolved) |
+| Path parameter rename (`user_id` -> `customer_id`) | not mentioned in this output | not reported |
+| Produces a repair / mapping | no | no (the week 5 generator's job) |
+
+Finding: both tools detect the change, but neither says how a v1 consumer could keep working. oasdiff stops at
+detection, which is the research gap the generator and proxy address.
+
+## Design decisions (week 4)
+
+### D4: An endpoint rename is reported as one removed and one added endpoint
+Detection only reports what disappeared and what appeared. Deciding that `/users/{user_id}` and
+`/customers/{customer_id}` are the same resource is a guess, so it belongs to the candidate generator, where it
+can be scored and validated. oasdiff makes the same choice. Consequence: for v1 -> v2 there are no common
+endpoints, so the generator has to compare the fields of removed and added endpoints itself (via
+`extract_endpoints`). It also has to map the path parameter name (`user_id` -> `customer_id`).
+
+### D5: Set operations on extracted endpoints instead of DeepDiff on the raw spec
+The first version ran DeepDiff on the raw `paths` object. That reports changes the generator doesn't need
+(`operationId`, `summary`, `title`) and never resolves `$ref`s. Comparing the output of `extract_endpoints` with
+set difference (`-`) and intersection (`&`) gives exactly the endpoints and fields the generator needs, and it
+removes a dependency.
+
+## detect.py: fixes and known limitations
+
+### Fixed in week 4 (each has a regression test in tests/test_detect.py)
+- `findSchema` looks only inside dict values. Strings such as `description` are skipped, so a description
+  that contains the word "schema" no longer matches by substring.
+- `extract_endpoints` reads only the eight operation keys OpenAPI allows in a path item (`get`, `put`, `post`,
+  `delete`, `options`, `head`, `patch`, `trace`). Other keys such as `parameters`, `summary` and `servers` are
+  skipped.
+- Success response (`pick_success_response`):
+  - the lowest explicit 2xx code wins (`200` over `201` over `204`);
+  - `2XX` is used only if there is no explicit 2xx code;
+  - `default` is ignored, because it usually describes errors, not success;
+  - an endpoint with no success response, or one without a body (e.g. only `204`), gets `None` as its fields.
+- Status codes are converted with `str()` before they are compared. `yaml.safe_load` turns `200:` into the
+  int `200`, while `json.load` keeps the string `"200"`, so YAML specs used to crash.
+- A `$ref` that cannot be resolved now raises `ValueError` naming the ref and the field path where it was
+  found, instead of failing later in `flat.update(None)`. `resolve_ref` itself still returns `None`;
+  `flatten_schema` is where the error is raised.
+
+### Still open
+- A response given as a `$ref` (`#/components/responses/...`) is not followed, so the endpoint gets `None` as
+  its fields. Common in APIs.guru specs; must be fixed before the benchmark (week 6).
+- `allOf`, `oneOf` and `anyOf` are not handled: a schema built only from `allOf` flattens to `{}`.
+- Arrays are not looked into: `{"tags": "array"}`. Notation such as `items[].id` is still undecided.
+- If a response has several media types, the first schema found is used (e.g. `application/xml` before
+  `application/json`). Preferring `application/json` would be safer.
+- `resolve_ref` handles only local refs (`#/...`). No external files, and no JSON Pointer escapes (`~0`, `~1`).
+- Only response bodies are extracted. Request bodies and parameters are not, so `request_mappings` will need
+  more extraction later.
+- A type change on a field present in both specs (`id: integer -> string`) is not reported. Type conversions
+  are out of scope, but this should be stated in the thesis.
+- Endpoint keys use lowercase methods (`'get'`) while the mapping YAML uses `GET`. The generator must
+  normalise them.

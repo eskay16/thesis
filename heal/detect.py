@@ -1,3 +1,5 @@
+HTTP_METHODS = {"get", "put", "post", "delete", "options", "head", "patch", "trace"}
+
 
 def resolve_ref(spec, ref):
     ref = ref.split("/")[1:]
@@ -9,12 +11,17 @@ def resolve_ref(spec, ref):
             return
     return current
 
+
 def flatten_schema(spec, schema, prefix=""):
     if isinstance(schema, dict) and "$ref" in schema:
-            schema = resolve_ref(spec, schema["$ref"])
+        ref = schema["$ref"]
+        schema = resolve_ref(spec, ref)
+        if schema is None:
+            location = f" (at '{prefix}')" if prefix else ""
+            raise ValueError(f"Unresolvable $ref '{ref}'{location}")
     if not isinstance(schema, dict):
         return schema
-    
+
     flat = {}
     if "properties" in schema:
         for key, value in schema["properties"].items():
@@ -23,32 +30,51 @@ def flatten_schema(spec, schema, prefix=""):
             flat.update(sub_flat)
     elif "type" in schema:
         flat[prefix] = schema["type"]
-            
+
     return flat
-        
+
+
+def pick_success_response(responses):
+    explicit = []
+    wildcard = None
+    for code, response in responses.items():
+        code = str(code).upper()  
+        if len(code) == 3 and code.startswith("2"):
+            if code[1:].isdigit():
+                explicit.append((int(code), response))
+            elif code == "2XX":
+                wildcard = response
+    if explicit:
+        return min(explicit, key=lambda item: item[0])[1]
+    return wildcard
+
+
 def extract_endpoints(spec):
     responses = {}
-    paths = spec["paths"]
-    for eachPath in paths:
-        for method in paths[eachPath]:
-            value = findSchema(paths[eachPath][method]["responses"]["200"])
-            updatedValue = flatten_schema(spec,value)
-            responses.update({(method, eachPath): updatedValue})
+    for path, path_item in spec.get("paths", {}).items():
+        for method, operation in path_item.items():
+            if method not in HTTP_METHODS:
+                continue
+            success = pick_success_response(operation.get("responses", {}))
+            schema = findSchema(success) if success is not None else None
+            responses[(method, path)] = flatten_schema(spec, schema)
     return responses
 
 
 def findSchema(schemaParent):
     if not isinstance(schemaParent, dict):
-        return 
-    for key, value in schemaParent.items():
-        if isinstance(value, dict) and not "schema" in value:
-            result = findSchema(value)
-            if result is not None:
-                return result
-        elif "schema" in value:
-            
-            return schemaParent[key]["schema"]
-            
+        return None
+    for value in schemaParent.values():
+        if not isinstance(value, dict):
+            continue  
+        if "schema" in value:
+            return value["schema"]
+        result = findSchema(value)
+        if result is not None:
+            return result
+    return None
+
+
 def diff_specs(old_spec, new_spec):
     old_endpoints = extract_endpoints(old_spec)
     new_endpoints = extract_endpoints(new_spec)
