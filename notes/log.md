@@ -213,3 +213,63 @@ removes a dependency.
   are out of scope, but this should be stated in the thesis.
 - Endpoint keys use lowercase methods (`'get'`) while the mapping YAML uses `GET`. The generator must
   normalise them.
+
+## Week 5 : Rule-based candidate generator (heal/generate.py, heal/score_pair.py)
+
+### Field score: measured values
+From tests/test_score_pair.py (rapidfuzz 3.14.6), both fields typed `string`:
+
+| old | new | score | tier |
+|---|---|---|---|
+| amount | total_amount | 0.797 | fuzzy |
+| customer_name | customer_full_name | 0.799 | fuzzy |
+| name | first_name | 0.797 | fuzzy |
+| name | last_name | 0.797 | fuzzy |
+| zip | postal_code | 0.114 | fuzzy |
+| id | data.id | 0.9 | structural |
+
+Observation: the correct rename `amount -> total_amount` scores the same as the wrong pair
+`name -> first_name`. The score alone cannot tell a correct match from an ambiguous one; what matters is the gap
+between the best and second-best candidate for the same old field (see "Open" below).
+
+## Design decisions (week 5)
+
+
+### D6: Types are a hard filter
+A pair with different types is never a candidate (score 0). Type conversions are out of scope, so a field whose
+type changed is not a rename. Copying a value of the wrong type would not crash the proxy; the consumer would
+silently get e.g. a string where it expects an integer, which is worse. The filter also removes impossible pairs
+before scoring. `integer` and `number` are treated as different types for now.
+
+### D7: Name similarity = token_set_ratio, with ratio only as a tie-break
+`token_set_ratio` compares words and treats a subset as a full match, so `amount` vs `total amount` scores high.
+Taking the maximum of `ratio` and `token_set_ratio` would always let the subset rule win, so `ratio` is added
+with a small weight (0.01) only to separate otherwise equal scores. Names are split into lowercase words first
+(`split_name`), because the token scorers split on spaces.
+
+### D8: Compare both the full path and the last part; no structure signal
+The full path catches relocation (`customer_name` -> `customer.fullName`: the parent name carries meaning). The
+last part catches the response wrapper (`id` -> `data.id`). The higher of the two scores is kept.
+No penalty for a change in nesting depth: relocation and wrapper change the depth on purpose, so a depth penalty
+would punish the correct answer for 2 of the 4 change types. A "many fields moved under the same new parent"
+bonus is a possible later addition.
+
+### D9: Ranked rules instead of a weighted sum
+1. Same full path and same type: 1.0.
+2. Same last part, different path: 0.9 (structural evidence, e.g. wrapper or relocation).
+3. Otherwise the fuzzy name score, scaled to at most 0.8, so a fuzzy guess can never outrank structural evidence.
+Every score can be explained by which rule fired. What needs justifying is the order of the tiers, not the exact
+numbers. No weights are tuned; any later tuning (e.g. the acceptance threshold) is done on my own services only,
+never on the benchmark that results are reported on.
+
+### D10: No synonym list in the rule-based generator
+`zip` -> `postalCode` is expected to fail (score 0.114). A hand-written synonym list would end up tuned to my own
+benchmark and make the comparison with the LLM unfair. Leaving it out keeps the baseline honest and makes the
+low-similarity trap a measured case where the LLM can show its value.
+
+### Open (step 3, field matching)
+- Ambiguity: if the best and second-best candidates for one old field are too close (e.g. `name` -> `first_name`
+  vs `last_name`), mark the match as ambiguous (low confidence or no repair) instead of picking one. Links to
+  the accept / refuse / flag rule in week 7.
+- Every generated mapping stores its score as `confidence:` for the week 8 threshold sweep.
+- A minimum score below which an old field stays unmapped ("no repair").
