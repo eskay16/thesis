@@ -31,8 +31,7 @@ def test_split_is_idempotent(raw):
 def test_split_output_works_with_token_scorers():
      assert fuzz.token_sort_ratio(split_name("customer_name"), split_name("nameCustomer")) == 100
 
-# --- Generator (steps 2-4) ----------------------------------------------------
-
+ 
 import json
 from pathlib import Path
 
@@ -66,7 +65,7 @@ def _strip_confidence(entry):
 
 
 def _spec(paths):
-    """Minimal spec: {"/path": {"get": {field: type}}} -> OpenAPI with inline response schemas."""
+
     def schema(fields):
         root = {"type": "object", "properties": {}}
         for path, type_ in fields.items():
@@ -84,8 +83,7 @@ def _spec(paths):
     }}
 
 
-# Step 4 / done-when: the generated file matches the hand-written one
-
+ 
 def test_generated_mapping_matches_hand_written(tmp_path):
     out = tmp_path / "generated.yaml"
     generate(ROOT / "specs/v1.json", ROOT / "specs/v2.json", out, **HEADER)
@@ -103,7 +101,6 @@ def test_generated_mapping_matches_hand_written(tmp_path):
     assert [_strip_confidence(m) for m in gen["response_mappings"]] == ref["response_mappings"]
     assert "unresolved" not in gen
 
-    # new_path carries v2's real parameter name; both files must reach the same URL.
     assert gen["new_path"] == "/customers/{customer_id}"
     assert gen["path_params"] == {"user_id": "customer_id"}
     params = match_path(gen["old_path"], "/users/7")
@@ -118,8 +115,7 @@ def test_every_mapping_and_endpoint_has_a_confidence(tmp_path):
     assert all(MIN_FIELD_SCORE <= m["confidence"] <= 1.0 for m in endpoint["response_mappings"])
 
 
-# Step 3: field matching
-
+ 
 def test_name_to_first_and_last_name_is_ambiguous_not_mapped():
     mappings, unresolved = match_fields(
         {"name": "string"},
@@ -168,7 +164,7 @@ def test_no_candidate_of_the_same_type():
 
 
 def test_one_to_one_highest_score_wins():
-    # Both old fields want totalAmount; the exact-word match (structural, 0.9) beats the fuzzy one.
+   
     mappings, unresolved = match_fields(
         {"amount": "number", "total_amount": "number"},
         {"totalAmount": "number"},
@@ -179,7 +175,7 @@ def test_one_to_one_highest_score_wins():
 
 
 def test_used_field_is_not_a_candidate_any_more():
-    # first_name is taken by the exact match, so name has only last_name left: not ambiguous.
+  
     mappings, _ = match_fields(
         {"first_name": "string", "name": "string"},
         {"first_name": "string", "last_name": "string"},
@@ -195,8 +191,7 @@ def test_mappings_keep_old_field_order():
     assert [m["old"] for m in mappings] == ["id", "customer_name", "amount"]
 
 
-# Step 2: endpoint pairing
-
+ 
 def test_path_params_are_mapped_by_position():
     assert map_path_params("/users/{user_id}", "/customers/{customer_id}") == {"user_id": "customer_id"}
     assert map_path_params("/a/{x}/b/{y}", "/c/{p}/d/{q}") == {"x": "p", "y": "q"}
@@ -219,7 +214,7 @@ def test_different_methods_are_never_paired():
 
 
 def test_field_overlap_beats_path_name():
-    # /users/{id} returns the same data as /customers/{id}, not as the similarly named /user_logs/{id}.
+   
     old = _spec({"/users/{id}": {"get": {"id": "integer", "email": "string", "balance": "number"}}})
     new = _spec({
         "/customers/{id}": {"get": {"id": "integer", "email": "string", "balance": "number"}},

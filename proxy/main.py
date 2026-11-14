@@ -1,43 +1,61 @@
-from fastapi import FastAPI, HTTPException
-from heal.transform import transform
-from heal.paths import  fill_path, match_path, get_path, set_path
-from heal.mapping import load_mapping
-from pathlib import Path 
 import os
+from pathlib import Path
+
 import httpx
+from fastapi import FastAPI, HTTPException, Request, Response
+
+from heal.mapping import load_mapping
+from heal.paths import fill_path, match_path
+from heal.transform import transform
+
 app = FastAPI()
 
- 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-# HEAL_MAPPING selects another mapping file, e.g. mappings/v1_v2.generated.yaml
 YAML_PATH = Path(os.environ.get("HEAL_MAPPING", ROOT_DIR / "mappings" / "customer_v1_v2.yaml"))
 MAPPING_FILE = load_mapping(YAML_PATH)
-TARGET_URL= MAPPING_FILE["target_url"]
+TARGET_URL = MAPPING_FILE["target_url"]
+
+
+def find_endpoint(method, path):
+  
+    for endpoint in MAPPING_FILE.get("endpoints", []):
+        if endpoint["method"].upper() != method.upper():
+            continue
+        params = match_path(endpoint["old_path"], path)
+        if params is not None:
+            return endpoint, params
+    return None, None
+
+
+def new_path_for(endpoint, params):
+  
+    renames = endpoint.get("path_params", {})
+    params = {renames.get(name, name): value for name, value in params.items()}
+    return fill_path(endpoint["new_path"], params)
+
+
+def as_is(response):
+    return Response(
+        content=response.content,
+        status_code=response.status_code,
+        media_type=response.headers.get("content-type"),
+    )
+
 
 @app.get("/{file_path:path}")
-def get_customer(file_path: str):
-       
-    for elements in MAPPING_FILE["endpoints"]:
-        if elements["method"] == "GET":
-            params = match_path(elements["old_path"],"/" +file_path)
-            if params == None: continue
-            # path_params renames old parameter names to new ones ({user_id} -> {customer_id})
-            renames = elements.get("path_params", {})
-            params = {renames.get(name, name): value for name, value in params.items()}
-            path = fill_path(elements["new_path"], params)
-            response =   httpx.get(TARGET_URL + path)
-            if response.status_code == 200:
-                v2_data = response.json()
-                newData = transform(v2_data, elements["response_mappings"])
-                return newData
-            elif response.status_code == 404:
-                raise HTTPException(status_code=response.status_code, detail="User not found")
-            else:
-                raise HTTPException(status_code=response.status_code, detail="Unexpected status code")
-    raise HTTPException(status_code=404, detail="User not found")            
+def handle_get(file_path: str, request: Request):
+    path = "/" + file_path
+    endpoint, params = find_endpoint("GET", path)
+    target_path = path if endpoint is None else new_path_for(endpoint, params)
 
+    try:
+        response = httpx.get(TARGET_URL + target_path, params=list(request.query_params.multi_items()))
+    except httpx.RequestError:
+        raise HTTPException(status_code=502, detail="Provider could not be reached")
 
-
+    if endpoint is None or response.status_code != 200:
+        return as_is(response)
+    return transform(response.json(), endpoint["response_mappings"])
 
 
 if __name__ == "__main__":

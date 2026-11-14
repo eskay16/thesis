@@ -24,7 +24,6 @@ V2 = load_spec("v2.json")
 
 
 def make_spec(paths, schemas=None):
-    """Build a minimal spec for edge cases the real specs don't cover."""
     return {"paths": paths, "components": {"schemas": schemas or {}}}
 
 

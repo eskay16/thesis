@@ -216,36 +216,57 @@ removes a dependency.
 
 ## Week 5 : Rule-based candidate generator (heal/generate.py, heal/score_pair.py)
 
-### Field score: measured values
-From tests/test_score_pair.py (rapidfuzz 3.14.6), both fields typed `string`:
+### What the generator does
+`generate(old_spec, new_spec)` turns two OpenAPI specs into a mapping YAML for the proxy:
+1. **Detect** (week 4): `diff_specs` lists removed, added and common endpoints.
+2. **Pair endpoints** (step 2): decide which removed/added endpoint pairs are renames, and map their path
+   parameters (D12, D13).
+3. **Match fields** (step 3): map old response fields to new ones (D6-D11).
+4. **Write the mapping** (step 4): same format as the hand-written file, plus a `confidence` on every endpoint
+   and field mapping, `path_params` when parameter names changed, and an `unresolved` list with the reason for
+   every old field that was not mapped (`no_candidate`, `below_min_score`, `ambiguous`). Endpoints that could not
+   be paired are listed under `unpaired_endpoints`.
 
-| old | new | score | tier |
+Command: `python -m heal.generate specs/v1.json specs/v2.json --provider customer-service --consumer-version 1
+--provider-version 2 --target-url http://127.0.0.1:8002` writes `mappings/v1_v2.generated.yaml`.
+For the v1 -> v2 example it produces the same mappings as the hand-written `customer_v1_v2.yaml`
+(endpoint confidence 0.974; `id` 1.0, `customer_name -> customer.fullName` 0.7987, `amount -> totalAmount` 0.7974).
+
+### Field score: measured values
+Values asserted by `tests/test_score_pair.py` (rapidfuzz 3.14.6). Both fields typed `string` unless stated.
+If the scorer changes, update this table from the tests.
+
+| old | new | score | rule that fired |
 |---|---|---|---|
+| id | id | 1.0 | same path, same type |
+| id | data.id | 0.9 | same last part (wrapper) |
+| customer_name | customer.name | 0.9 | same words in the full path (relocation) |
+| customer_name | customer.fullName | 0.799 | fuzzy, full path |
 | amount | total_amount | 0.797 | fuzzy |
-| customer_name | customer_full_name | 0.799 | fuzzy |
 | name | first_name | 0.797 | fuzzy |
 | name | last_name | 0.797 | fuzzy |
 | zip | postal_code | 0.114 | fuzzy |
-| id | data.id | 0.9 | structural |
+| amount (integer) | amount (string) | 0.0 | type filter |
 
 Observation: the correct rename `amount -> total_amount` scores the same as the wrong pair
-`name -> first_name`. The score alone cannot tell a correct match from an ambiguous one; what matters is the gap
-between the best and second-best candidate for the same old field (see "Open" below).
+`name -> first_name`. A single score cannot tell a correct match from an ambiguous one; the gap between the best
+and second-best candidate for the same old field can (D11).
 
 ## Design decisions (week 5)
 
-
 ### D6: Types are a hard filter
-A pair with different types is never a candidate (score 0). Type conversions are out of scope, so a field whose
-type changed is not a rename. Copying a value of the wrong type would not crash the proxy; the consumer would
-silently get e.g. a string where it expects an integer, which is worse. The filter also removes impossible pairs
-before scoring. `integer` and `number` are treated as different types for now.
+A pair with different types is never a candidate (score 0), and this is checked before any other rule. Type
+conversions are out of scope, so a field whose type changed is not a rename. Copying a value of the wrong type
+would not crash the proxy; the consumer would silently get e.g. a string where it expects an integer, which is
+worse. The filter also removes impossible pairs before scoring. `integer` and `number` are treated as different
+types for now.
 
 ### D7: Name similarity = token_set_ratio, with ratio only as a tie-break
 `token_set_ratio` compares words and treats a subset as a full match, so `amount` vs `total amount` scores high.
 Taking the maximum of `ratio` and `token_set_ratio` would always let the subset rule win, so `ratio` is added
-with a small weight (0.01) only to separate otherwise equal scores. Names are split into lowercase words first
-(`split_name`), because the token scorers split on spaces.
+with a small weight (0.01) only to separate otherwise equal scores. Names are first split into lowercase words
+by one function, `split_name` (separators `. _ - / [ ]` and camelCase boundaries), because the token scorers
+split on spaces. The same function is used everywhere, so there is one behaviour to describe.
 
 ### D8: Compare both the full path and the last part; no structure signal
 The full path catches relocation (`customer_name` -> `customer.fullName`: the parent name carries meaning). The
@@ -255,9 +276,13 @@ would punish the correct answer for 2 of the 4 change types. A "many fields move
 bonus is a possible later addition.
 
 ### D9: Ranked rules instead of a weighted sum
-1. Same full path and same type: 1.0.
-2. Same last part, different path: 0.9 (structural evidence, e.g. wrapper or relocation).
-3. Otherwise the fuzzy name score, scaled to at most 0.8, so a fuzzy guess can never outrank structural evidence.
+0. Different types: 0.0 (D6).
+1. Same full path: 1.0.
+2. Same words in the full path, or in the last part, with a different path: 0.9 (structural evidence, e.g.
+   wrapper or relocation).
+3. Otherwise the higher fuzzy name score of full path and last part, scaled to at most 0.8, so a fuzzy guess can
+   never outrank structural evidence.
+
 Every score can be explained by which rule fired. What needs justifying is the order of the tiers, not the exact
 numbers. No weights are tuned; any later tuning (e.g. the acceptance threshold) is done on my own services only,
 never on the benchmark that results are reported on.
@@ -267,9 +292,93 @@ never on the benchmark that results are reported on.
 benchmark and make the comparison with the LLM unfair. Leaving it out keeps the baseline honest and makes the
 low-similarity trap a measured case where the LLM can show its value.
 
-### Open (step 3, field matching)
-- Ambiguity: if the best and second-best candidates for one old field are too close (e.g. `name` -> `first_name`
-  vs `last_name`), mark the match as ambiguous (low confidence or no repair) instead of picking one. Links to
-  the accept / refuse / flag rule in week 7.
-- Every generated mapping stores its score as `confidence:` for the week 8 threshold sweep.
-- A minimum score below which an old field stays unmapped ("no repair").
+### D11: Field matching: minimum score, ambiguity gap, one-to-one
+For each endpoint, old fields are decided one at a time, starting with the old field whose best remaining
+candidate scores highest (ties broken by name, so the output is deterministic):
+- no new field of the same type left: unresolved, `no_candidate`;
+- best score below `MIN_FIELD_SCORE` (0.6): unresolved, `below_min_score` ("no repair" is better than a guess);
+- best and second-best closer than `AMBIGUITY_GAP` (0.05): unresolved, `ambiguous`; the new field stays
+  available for other old fields. This catches `name -> first_name / last_name` and `id -> customer.id / order.id`;
+- otherwise mapped, and the new field is removed from the pool, so two old fields can never map to the same new
+  field (one-to-one).
+
+Unchanged fields are matched too (score 1.0), because `transform()` builds the old response from scratch and only
+copies fields that have a mapping. Every decision keeps its score as `confidence` for the week 8 threshold sweep.
+Both thresholds are named constants at the top of `generate.py`; they are not tuned on the benchmark (D9).
+
+### D12: Endpoint pairing: field overlap is the main signal
+A removed endpoint and an added endpoint are compared only if they pass two hard filters: the same HTTP method,
+and the same number of path parameters in the same positions. The pair's score is
+
+`score = (overlap + 0.1 * path_similarity) / 1.1`
+
+- `overlap` = share of the old endpoint's response fields that get mapped by D11. Two endpoints that return the
+  same data are the same endpoint, whatever the URL says.
+- `path_similarity` = name similarity of the static path words (`users` vs `customers`). It is only a weak extra
+  signal (weight `PATH_NAME_WEIGHT` = 0.1), because a renamed endpoint often has a completely different name;
+  that is exactly why it cannot be the main signal.
+
+Pairs scoring below `MIN_ENDPOINT_SCORE` (0.5) are not renames. The rest are paired one-to-one, highest score
+first. Endpoints left over are reported under `unpaired_endpoints` (removed or genuinely new endpoints).
+Method names are normalised (`get` from detect.py, `GET` in the mapping YAML).
+
+### D13: Path parameters are mapped by position
+`/users/{user_id}` -> `/customers/{customer_id}`: parameters are paired by their segment position, giving
+`path_params: {user_id: customer_id}`. The key is only written when a name actually changed. The proxy captures
+values with the old names (`match_path` on `old_path`), renames them with `path_params`, then fills `new_path`.
+Limitation: an endpoint whose parameters moved to other positions (`/users/{id}` -> `/v2/customers/{id}`) is not
+paired. Prefixes such as a version segment are a known gap.
+
+### D14: Known limitation: one-to-one matching can hide an ambiguity
+When a competing candidate is taken by an exact match first, the ambiguity rule never fires. Example
+(`tests/test_generate.py`): old `{first_name, name}`, new `{first_name, last_name}`. `first_name` is matched
+exactly, so `name` has only `last_name` left and is mapped to it with a fuzzy score of about 0.8, not flagged as
+ambiguous. With real data this is a wrong mapping ("Anna Smith" would become "Smith").
+Decision: not fixed in the generator. The generator only proposes; this is the kind of wrong mapping that the
+value-level validation (week 7) must catch, by comparing v1 and v2 values for the same entity. The case goes into
+the benchmark as a trap and is a concrete example for RQ2.
+
+### D15: The proxy forwards requests it has no mapping for
+The generator only writes entries for endpoints that changed. Before this change, the proxy returned 404 for every
+other path, so the consumer broke on endpoints that had not changed at all. Now:
+- a request whose path matches an `old_path` is rewritten (`path_params`, `new_path`) and its 200 response is
+  transformed into the old shape;
+- a request with no matching entry is forwarded unchanged (same path, same query string) and the provider's
+  response is returned as it is (status, body, content type);
+- a non-200 response on a mapped endpoint is also returned as it is, so the consumer sees the provider's own error
+  instead of a made-up message;
+- if the provider cannot be reached, the proxy returns 502 Bad Gateway.
+The proxy only intervenes where a mapping exists. This matches a real deployment, and the benchmark needs it,
+because mutated specs keep many unchanged endpoints. Only GET is handled for now.
+Tests: `tests/test_proxy.py` (httpx is replaced by a fake provider, so no servers are needed).
+
+### Run 5: end-to-end with the generated mapping
+Proxy started with the generated file instead of the hand-written one:
+`HEAL_MAPPING=mappings/v1_v2.generated.yaml python -m proxy.main` (v2 running on port 8002).
+
+Consumer, `PATH = /users/1`:
+```
+{'id': 1, 'customer_name': 'Anna Smith', 'amount': 99.9}
+Anna Smith 99.9
+```
+Consumer, `PATH = /users/99`:
+```
+Traceback (most recent call last):
+  File "/Users/quwam/Desktop/main/projects/thesis/consumer.py", line 16, in <module>
+    asyncio.run(makeRequest())
+  File "/Library/Frameworks/Python.framework/Versions/3.12/lib/python3.12/asyncio/runners.py", line 194, in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.12/lib/python3.12/asyncio/runners.py", line 118, in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.12/lib/python3.12/asyncio/base_events.py", line 664, in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+  File "/Users/quwam/Desktop/main/projects/thesis/consumer.py", line 10, in makeRequest
+    response.raise_for_status()
+  File "/Users/quwam/Desktop/main/projects/thesis/.venv/lib/python3.12/site-packages/httpx/_models.py", line 829, in raise_for_status
+    raise HTTPStatusError(message, request=request, response=self)
+httpx.HTTPStatusError: Client error '404 Not Found' for url 'http://127.0.0.1:8000/users/99'
+For more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/404
+```

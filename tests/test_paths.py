@@ -85,8 +85,7 @@ def test_match_path_too_many_segments_does_not_match():
 
 
 def test_match_path_request_without_leading_slash():
-    # FastAPI's catch-all route gives the proxy "users/1", without the leading "/".
-    # Step 0 (week 4): this must match the same way as "/users/1".
+  
     assert match_path("/users/{user_id}", "users/1") == {"user_id": "1"}
     assert match_path("/users/{user_id}", "users/1") == match_path("/users/{user_id}", "/users/1")
 
