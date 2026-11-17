@@ -274,6 +274,7 @@ last part catches the response wrapper (`id` -> `data.id`). The higher of the tw
 No penalty for a change in nesting depth: relocation and wrapper change the depth on purpose, so a depth penalty
 would punish the correct answer for 2 of the 4 change types. A "many fields moved under the same new parent"
 bonus is a possible later addition.
+Amended in week 6 (D19): before the full-path comparison, the parent path both fields share is removed.
 
 ### D9: Ranked rules instead of a weighted sum
 0. Different types: 0.0 (D6).
@@ -382,3 +383,180 @@ Traceback (most recent call last):
 httpx.HTTPStatusError: Client error '404 Not Found' for url 'http://127.0.0.1:8000/users/99'
 For more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/404
 ```
+
+
+## Week 6 : Mutation benchmark (benchmark/)
+
+### What the benchmark does
+Each case is one base spec with one mutation applied to one GET endpoint (only GET, because the proxy only handles
+GET, D15). A case is saved as the new spec plus a ground-truth file in the mapping YAML format, with an extra
+`change` block that says what was changed and whether the correct answer is to map or to refuse.
+
+- Changes (correct answer: map): field rename (`case_style`, `prefix`, `synonym`), field relocation
+  (`under_own_prefix`, `under_generic_parent`), endpoint rename (`resource_synonym`), response wrapper (`data`).
+- Traps (correct answer: refuse): unrelated field removed and another added (`unrelated`: the two names share no
+  word), `name` split into first + last name (`plain`, and `first_name_kept`, the D14 case), type change
+  (`same_name`, `renamed`).
+- New names come from fixed lists in `benchmark/names.py`, rendered in each spec's own style (snake_case or
+  camelCase). Randomness is seeded per base spec and change type (`SEED = 2026`, at most 5 cases per type and
+  spec), so the benchmark is exactly reproducible and adding a spec does not change the cases of the others.
+- Only the target endpoint's response schema is inlined before it is changed, so a shared `$ref` component never
+  changes other endpoints. `check()` then reads both specs with `detect.extract_endpoints` and refuses any case in
+  which detect.py would see something else than the ground truth says.
+
+Base specs: my own services (`own_customer_v1`, `own_customer_v2`), the test fixture (`fixture_shop`), and 5 specs
+from APIs.guru chosen automatically by `benchmark/fetch_specs.py` (OpenAPI 3, at most 200 KB, readable by
+detect.py, at least 3 GET endpoints with JSON responses of 3+ fields, one per provider, fixed seed). The chosen
+specs, their URLs and sha256 hashes, and every rejected candidate with its reason are in
+`benchmark/base_specs/guru_manifest.json`. API definitions supplied by APIs.guru (https://APIs.guru).
+
+Commands: `python -m benchmark.mutate` builds `benchmark/cases/` (not committed, rebuilt from the seed);
+`python -m benchmark.evaluate --split test --out benchmark/results/runN` writes the results table and one CSV row
+per case.
+
+### Outcomes
+- **correct**: the generator's mapping for the mutated endpoint equals the ground truth for the change. For a trap
+  this means the trapped field was left unmapped.
+- **wrong**: the generator maps something the ground truth does not: a field to the wrong new field, a trapped
+  field to anything, or the endpoint to the wrong new path or path parameters. This is the dangerous outcome,
+  because the consumer silently gets wrong data.
+- **refused**: no wrong mapping, but at least one target field was not mapped. Safe, but no repair.
+- **error**: the generator crashed. A crash is not a decision, so it is never counted as a refusal (D18).
+
+A trap is either correct or wrong, so the refused column is always 0 for traps.
+
+## Design decisions (week 6)
+
+### D16: The benchmark does not use the generator's code to build its cases
+In run 1, `names.py` built rename variants with `heal.score_pair.split_name`, the function the generator uses to
+compare names. For `case_style` renames the benchmark therefore produced exactly the variations the generator is
+built to undo: a threat to validity, because the test set was not independent of the system under test. Visible
+example: run 1 renamed `team2Wins` to `team_2_wins`, a spelling that comes from the generator's digit rule, not
+from how a person writes the name. `names.py` now has its own small word splitter (camelCase boundaries and
+non-alphanumeric separators; digits stay attached, `team2` is one word) and imports nothing from `heal/`; a test
+checks this. Expected effect, confirmed by run 2: case-style renames are still easy, because any reasonable
+splitter reads `content_path` and `contentPath` the same way. The fix removes the dependency; it does not make
+the change type harder.
+
+Remaining shared dependency: `check()` (case validation) and `fetch_specs.py` (spec selection) use
+`heal.detect`. A bug in detection would therefore be shared by the benchmark and the system: a field that
+detect.py misreads is misread in the ground truth too, and specs detect.py cannot read are never selected
+(e.g. cyclic `$ref`s, which make `flatten_schema` hit Python's recursion limit). The benchmark measures the
+generator given detect.py's view of a spec, not detection itself.
+
+### D17: Development and test specs are separate
+Results are reported only on the 5 APIs.guru specs (`guru_*`, the test split). My own services and the test
+fixture are the dev split: generator changes are developed and checked there, never on the test split (D9).
+`evaluate.py --split test|dev|all` selects the split; the default is `test`. Run 1 was made before this split
+existed and its findings came from the test specs, so the generator change after it (D19) is reported openly as a
+change made after inspecting test results.
+
+### D18: A generator crash is its own outcome
+A crash used to be counted as refused. It now has its own outcome, `error`, with its own column, so it can never
+hide inside the refusal count. It is 0 for the rule-based generator; the LLM generator may produce some.
+
+### D19: Strip the common parent path before the fuzzy comparison (amends D8)
+Run 1 found that a shared parent inflates the fuzzy score. The full-path comparison of D8 counts the parent's
+words as overlap, so two unrelated fields under the same parent pass `MIN_FIELD_SCORE`:
+
+| old | new | before | after |
+|---|---|---|---|
+| conferenceData.notes | conferenceData.colorHex | 0.666 | 0.229 |
+| bookDepreciationDetail.currentCapitalGain | bookDepreciationDetail.batteryLevel | 0.619 | 0.194 |
+| shipping.address.city | shipping.address.coupon_code (dev fixture) | 0.691 | 0.107 |
+| customer_name | customer.fullName | 0.799 | 0.799 |
+| order.amount | order.totalAmount | 0.798 | 0.797 |
+
+My own example never showed this because its fields are only one level deep.
+Principle: if both fields sit under the same parent, the parent says nothing about whether they are the same
+field, so only the part that differs is compared. `_strip_common_parent` removes the leading path segments the
+two paths share (at least the last part always stays), and the fuzzy tier compares what remains. Relocation is
+unaffected, because a relocated field has no common prefix with its new path (`customer_name` vs
+`customer.fullName`), and a field gets the same score whether or not it sits under a shared parent (tested).
+Structural matches (rule 2 of D9) are unchanged.
+The change was motivated by inspecting run 1, which included the test specs. It is justified by the principle
+above, not by the numbers; it was developed and checked on the dev split (the fixture contains the same pattern,
+`shipping.address.city`), and both runs are reported (run 2 before, run 3 after).
+
+## Benchmark runs
+
+### Run 1: baseline (week 6, before D16-D19)
+Recorded unchanged in `benchmark/results/run1_baseline.md` and `run1_baseline_cases.csv`: 173 cases over all
+7 base specs (the fixture was not a base spec yet, and there was no dev/test split).
+
+| Change | Expected | Cases | Correct | Wrong | Refused | Accuracy |
+|---|---|---|---|---|---|---|
+| field_rename | map | 31 | 21 | 0 | 10 | 67.7% |
+| field_relocation | map | 30 | 30 | 0 | 0 | 100.0% |
+| endpoint_rename | map | 11 | 11 | 0 | 0 | 100.0% |
+| response_wrapper | map | 21 | 19 | 0 | 2 | 90.5% |
+| trap_unrelated | refuse | 31 | 26 | 5 | 0 | 83.9% |
+| trap_name_split | refuse | 14 | 7 | 7 | 0 | 50.0% |
+| trap_type_change | refuse | 35 | 35 | 0 | 0 | 100.0% |
+| **all changes** | map | 93 | 81 | 0 | 12 | 87.1% |
+| **all traps** | refuse | 80 | 68 | 12 | 0 | 85.0% |
+| **all** |  | 173 | 149 | 12 | 12 | 86.1% |
+
+Findings:
+- **Shared parents inflate the score** (all 5 `trap_unrelated` failures, all in nested fields of the Google
+  Calendar and Xero specs, e.g. `conferenceData.notes` -> `conferenceData.colorHex`). Led to D19.
+- **D14 confirmed**: `trap_name_split / first_name_kept` was wrong 7 of 7 times, always the old name field mapped
+  to the new last-name field (`name` -> `lastName` 4 times, `creator.displayName` -> `creator.lastName`,
+  `customer_name` -> `customer_last_name`, `customer.fullName` -> `customer.lastName`).
+  The `plain` split was refused as ambiguous 7 of 7 times. This is the clearest case for RQ2: the value check of
+  week 7 compares v1 and v2 values for the same entity and should turn these into refusals ("Anna Smith" is not
+  "Smith").
+- **Synonyms are not repaired**: `field_rename / synonym` 0 of 10, all refused (9 `below_min_score`, 1
+  `no_candidate`). The `no_candidate` case is `kind` -> `type`: the two names share no letter, so the score is
+  exactly 0, `match_fields` drops zero-score candidates, and every other string field was already taken by an
+  exact match. `no_candidate` therefore means "no remaining candidate with a score above 0", not only "no field
+  of the same type". This is the D10 prediction; these are the cases where the LLM generator can show its value.
+- **Wrapper refusals are safe**: 2 of 21 `response_wrapper` cases were refused as ambiguous: after wrapping,
+  `id` has two candidates ending in `id` (`data.id`, `data.section.id`), both structural (0.9), and the same
+  for `players.ppa` / `teams.ppa`. The gap rule (D11) refuses instead of guessing.
+- `trap_type_change / same_name` is always correct, but only because detect.py does not report a type change on
+  a field that keeps its name (week 4 limitation), so the generator never sees it. Reported per variant so it
+  can be read separately.
+
+### Run 2: benchmark independence (D16, D17, D18), generator unchanged
+Cases rebuilt with the benchmark's own word splitter; the fixture added as a dev base spec. On the test split,
+132 of 138 cases are identical to run 1; the 6 that differ are all in `collegefootballdata` (names with digits,
+e.g. `team2Wins` -> `team2_wins` instead of `team_2_wins`, and relocations that now pick other fields). The
+totals are identical to run 1 on the same specs, so the dependency did not change the results; `case_style`
+stays at 16 of 16.
+
+### Run 3: common parent stripped (D19)
+Same cases as run 2. Test split (`benchmark/results/run2_test.md`, `run3_test.md`), correct / wrong / refused:
+
+| Change | Cases | Run 1 | Run 2 | Run 3 |
+|---|---|---|---|---|
+| field_rename | 25 | 17 / 0 / 8 | 17 / 0 / 8 | 17 / 0 / 8 |
+| field_relocation | 25 | 25 / 0 / 0 | 25 / 0 / 0 | 25 / 0 / 0 |
+| endpoint_rename | 9 | 9 / 0 / 0 | 9 / 0 / 0 | 9 / 0 / 0 |
+| response_wrapper | 19 | 17 / 0 / 2 | 17 / 0 / 2 | 17 / 0 / 2 |
+| trap_unrelated | 25 | 20 / 5 / 0 | 20 / 5 / 0 | 25 / 0 / 0 |
+| trap_name_split | 10 | 5 / 5 / 0 | 5 / 5 / 0 | 6 / 4 / 0 |
+| trap_type_change | 25 | 25 / 0 / 0 | 25 / 0 / 0 | 25 / 0 / 0 |
+| **all changes** | 78 | 68 / 0 / 10 | 68 / 0 / 10 | 68 / 0 / 10 |
+| **all traps** | 60 | 50 / 10 / 0 | 50 / 10 / 0 | 56 / 4 / 0 |
+| **all** | 138 | 118 / 10 / 10 | 118 / 10 / 10 | 124 / 4 / 10 |
+
+Run 1 column: the test-spec rows of run 1. Accuracy on the test split: 85.5%, 85.5%, 89.9%.
+- All 5 `trap_unrelated` failures are now refused (`below_min_score`). No change type got worse.
+- One D14 case is now refused: `creator.displayName` -> `creator.lastName` matched before only because of the
+  shared `creator` parent. The 4 remaining D14 failures are all a field whose last part is `name` mapped to
+  `lastName` (3 times `name`, once `conferenceData.conferenceSolution.name`); `name` is a word subset of
+  `last name` (D7), so they remain for the week 7 value check.
+- Dev split (69 cases): 59 / 6 / 4 in run 2, 60 / 4 / 5 in run 3. One dev case got worse:
+  `address.zip` -> `address.postal_code` went from correct to refused. Its score fell from 0.621 to 0.114: the
+  synonym was only matched because of the shared word `address`, i.e. right for the wrong reason. It now behaves
+  like every other synonym (D10).
+
+### Limitations of the benchmark
+- Small samples per variant: on the test split `field_rename / prefix` has 1 case, `trap_name_split` 10, and
+  `endpoint_rename` 9, while `case_style` has 16 and `trap_type_change` 25. Variants depend on which names the
+  base specs contain, so results are reported per variant and small cells are not generalised.
+- 5 real specs, selected only among small OpenAPI 3 specs that detect.py can read; this biases the sample
+  towards simpler APIs (no Swagger 2.0, no cyclic schemas).
+- Shared dependency on detect.py (D16).
+- One mutation per case; combined changes (e.g. rename and relocation at once) are not tested yet.

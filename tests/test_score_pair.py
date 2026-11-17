@@ -1,5 +1,6 @@
 import pytest
 
+from heal.generate import MIN_FIELD_SCORE
 from heal.score_pair import FUZZY_CAP, STRUCTURAL_SCORE, score_pair
 
 PAIRS = [
@@ -61,3 +62,26 @@ def test_fuzzy_match_requires_same_type():
 
 def test_integer_and_number_are_distinct():
     assert score_pair("order.total", "integer", "order.total", "number") == 0.0
+
+
+@pytest.mark.parametrize("old, new", [
+    ("conferenceData.notes", "conferenceData.colorHex"),
+    ("bookDepreciationDetail.currentCapitalGain", "bookDepreciationDetail.batteryLevel"),
+    ("shipping.address.city", "shipping.address.coupon_code"),
+])
+def test_shared_parent_is_not_similarity(old, new):
+    assert score_pair(old, "string", new, "string") < MIN_FIELD_SCORE
+
+
+@pytest.mark.parametrize("old, new", [
+    ("customer_name", "customer.fullName"),
+    ("amount", "totalAmount"),
+])
+def test_score_is_the_same_under_a_shared_parent(old, new):
+    flat = score_pair(old, "string", new, "string")
+    nested = score_pair(f"order.items.{old}", "string", f"order.items.{new}", "string")
+    assert nested == pytest.approx(flat, abs=1e-3)
+
+
+def test_relocation_has_no_common_parent_to_strip():
+    assert score_pair("customer_name", "string", "customer.fullName", "string") == pytest.approx(0.7987, abs=1e-3)

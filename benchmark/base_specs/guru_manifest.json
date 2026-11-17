@@ -1,0 +1,282 @@
+{
+ "source": "https://api.apis.guru/v2/list.json",
+ "attribution": "API definitions supplied by APIs.guru (https://APIs.guru)",
+ "fetched": "2026-11-17",
+ "criteria": {
+  "n_specs": 5,
+  "seed": 2026,
+  "max_bytes": 200000,
+  "min_usable_endpoints": 3,
+  "min_fields": 3,
+  "openapi": "3.x",
+  "one_per_provider": true
+ },
+ "candidates_in_listing": 1521,
+ "chosen": [
+  {
+   "file": "guru_collegefootballdata-com.json",
+   "api": "collegefootballdata.com",
+   "version": "4.4.12",
+   "url": "https://api.apis.guru/v2/specs/collegefootballdata.com/4.4.12/openapi.json",
+   "sha256": "cfe46736d48f0134e6261c90036a282f1fdb09d771ba305f99d5427207089891",
+   "bytes": 183932,
+   "get_json_endpoints": 51,
+   "readable": 51,
+   "usable": 3
+  },
+  {
+   "file": "guru_twilio-com-twilio-trunking-v1.json",
+   "api": "twilio.com:twilio_trunking_v1",
+   "version": "1.42.0",
+   "url": "https://api.apis.guru/v2/specs/twilio.com/twilio_trunking_v1/1.42.0/openapi.json",
+   "sha256": "0a9671bdba89cf7a70f71299f7a4c82fd087adf7616459247e79b53bc3fddcfe",
+   "bytes": 80806,
+   "get_json_endpoints": 11,
+   "readable": 11,
+   "usable": 10
+  },
+  {
+   "file": "guru_googleapis-com-calendar.json",
+   "api": "googleapis.com:calendar",
+   "version": "v3",
+   "url": "https://api.apis.guru/v2/specs/googleapis.com/calendar/v3/openapi.json",
+   "sha256": "f6488df876df850fb11e2eb4ba1fd55df8f0c48a5b78309e010482a249012268",
+   "bytes": 181252,
+   "get_json_endpoints": 11,
+   "readable": 11,
+   "usable": 11
+  },
+  {
+   "file": "guru_xero-com-xero-assets.json",
+   "api": "xero.com:xero_assets",
+   "version": "2.9.4",
+   "url": "https://api.apis.guru/v2/specs/xero.com/xero_assets/2.9.4/openapi.json",
+   "sha256": "6101aed6032c48a3bc72ee9c91b73872b40de4053506de5ea556759eb10d8a15",
+   "bytes": 36480,
+   "get_json_endpoints": 4,
+   "readable": 4,
+   "usable": 3
+  },
+  {
+   "file": "guru_1password-local-connect.json",
+   "api": "1password.local:connect",
+   "version": "1.5.7",
+   "url": "https://api.apis.guru/v2/specs/1password.local/connect/1.5.7/openapi.json",
+   "sha256": "cf419ac953e31ab216a0450ccd1bf9105201c215d34e9860213aa03338351e43",
+   "bytes": 55679,
+   "get_json_endpoints": 8,
+   "readable": 7,
+   "usable": 3
+  }
+ ],
+ "rejected": [
+  {
+   "api": "googleapis.com:speech",
+   "url": "https://api.apis.guru/v2/specs/googleapis.com/speech/v2beta1/openapi.json",
+   "reason": "only 1 usable GET endpoints",
+   "get_json_endpoints": 2,
+   "readable": 2,
+   "usable": 1
+  },
+  {
+   "api": "amazonaws.com:mgn",
+   "url": "https://api.apis.guru/v2/specs/amazonaws.com/mgn/2020-02-26/openapi.json",
+   "reason": "too large (446778 bytes)"
+  },
+  {
+   "api": "amazonaws.com:machinelearning",
+   "url": "https://api.apis.guru/v2/specs/amazonaws.com/machinelearning/2014-12-12/openapi.json",
+   "reason": "too large (282894 bytes)"
+  },
+  {
+   "api": "nasa.gov:apod",
+   "url": "https://api.apis.guru/v2/specs/nasa.gov/apod/1.0.0/openapi.json",
+   "reason": "only 0 usable GET endpoints",
+   "get_json_endpoints": 1,
+   "readable": 1,
+   "usable": 0
+  },
+  {
+   "api": "adyen.com:BalanceControlService",
+   "url": "https://api.apis.guru/v2/specs/adyen.com/BalanceControlService/1/openapi.json",
+   "reason": "only 0 usable GET endpoints",
+   "get_json_endpoints": 0,
+   "readable": 0,
+   "usable": 0
+  },
+  {
+   "api": "cpy.re:peertube",
+   "url": "https://api.apis.guru/v2/specs/cpy.re/peertube/5.1.0/openapi.json",
+   "reason": "too large (374605 bytes)"
+  },
+  {
+   "api": "amazonaws.com:frauddetector",
+   "url": "https://api.apis.guru/v2/specs/amazonaws.com/frauddetector/2019-11-15/openapi.json",
+   "reason": "too large (497813 bytes)"
+  },
+  {
+   "api": "eos.local",
+   "url": "https://api.apis.guru/v2/specs/eos.local/1.0.0/openapi.json",
+   "reason": "detect.py fails: ValueError: Unresolvable $ref '#/paths/~1net~1status/post/responses/200/content/application~1json/schema/properties/last_handshake/properties/token' (at 'last_handshake.chain_id')"
+  },
+  {
+   "api": "gerermesaffaires.com",
+   "url": "https://api.apis.guru/v2/specs/gerermesaffaires.com/1.0.6/openapi.json",
+   "reason": "too large (716519 bytes)"
+  },
+  {
+   "api": "enode.io",
+   "url": "https://api.apis.guru/v2/specs/enode.io/1.3.10/openapi.json",
+   "reason": "detect.py fails: ValueError: Unresolvable $ref '#/paths/~1charging-locations/post/requestBody/content/application~1json/schema'"
+  },
+  {
+   "api": "rapidapi.com:ecowetter",
+   "url": "https://api.apis.guru/v2/specs/rapidapi.com/ecowetter/1.0.0/openapi.json",
+   "reason": "too large (266050 bytes)"
+  },
+  {
+   "api": "redeal.io:analytics",
+   "url": "https://api.apis.guru/v2/specs/redeal.io/analytics/1.0.0/openapi.json",
+   "reason": "only 0 usable GET endpoints",
+   "get_json_endpoints": 1,
+   "readable": 1,
+   "usable": 0
+  },
+  {
+   "api": "i-cue.solutions",
+   "url": "https://api.apis.guru/v2/specs/i-cue.solutions/v1/openapi.json",
+   "reason": "only 1 usable GET endpoints",
+   "get_json_endpoints": 5,
+   "readable": 5,
+   "usable": 1
+  },
+  {
+   "api": "storecove.com",
+   "url": "https://api.apis.guru/v2/specs/storecove.com/2.0.1/openapi.json",
+   "reason": "too large (329290 bytes)"
+  },
+  {
+   "api": "amazonaws.com:codedeploy",
+   "url": "https://api.apis.guru/v2/specs/amazonaws.com/codedeploy/2014-10-06/openapi.json",
+   "reason": "too large (417719 bytes)"
+  },
+  {
+   "api": "reverb.com",
+   "url": "https://api.apis.guru/v2/specs/reverb.com/3.0/openapi.json",
+   "reason": "too large (200984 bytes)"
+  },
+  {
+   "api": "presalytics.io:ooxml",
+   "url": "https://api.apis.guru/v2/specs/presalytics.io/ooxml/0.1.0/openapi.json",
+   "reason": "too large (382530 bytes)"
+  },
+  {
+   "api": "kumpeapps.com",
+   "url": "https://api.apis.guru/v2/specs/kumpeapps.com/5.0.0/openapi.json",
+   "reason": "only 1 usable GET endpoints",
+   "get_json_endpoints": 8,
+   "readable": 8,
+   "usable": 1
+  },
+  {
+   "api": "archive.org:search",
+   "url": "https://api.apis.guru/v2/specs/archive.org/search/1.0.0/openapi.json",
+   "reason": "only 2 usable GET endpoints",
+   "get_json_endpoints": 3,
+   "readable": 3,
+   "usable": 2
+  },
+  {
+   "api": "getthedata.com:bng2latlong",
+   "url": "https://api.apis.guru/v2/specs/getthedata.com/bng2latlong/1.0/openapi.json",
+   "reason": "only 1 usable GET endpoints",
+   "get_json_endpoints": 1,
+   "readable": 1,
+   "usable": 1
+  },
+  {
+   "api": "apisetu.gov.in:transportpb",
+   "url": "https://api.apis.guru/v2/specs/apisetu.gov.in/transportpb/3.0.0/openapi.json",
+   "reason": "only 0 usable GET endpoints",
+   "get_json_endpoints": 0,
+   "readable": 0,
+   "usable": 0
+  },
+  {
+   "api": "adobe.com:aem",
+   "url": "https://api.apis.guru/v2/specs/adobe.com/aem/3.7.1-pre.0/openapi.json",
+   "reason": "only 1 usable GET endpoints",
+   "get_json_endpoints": 3,
+   "readable": 3,
+   "usable": 1
+  },
+  {
+   "api": "xkcd.com",
+   "url": "https://api.apis.guru/v2/specs/xkcd.com/1.0.0/openapi.json",
+   "reason": "only 0 usable GET endpoints",
+   "get_json_endpoints": 0,
+   "readable": 0,
+   "usable": 0
+  },
+  {
+   "api": "sportsdata.io:lol-v3-scores",
+   "url": "https://api.apis.guru/v2/specs/sportsdata.io/lol-v3-scores/1.0/openapi.json",
+   "reason": "only 2 usable GET endpoints",
+   "get_json_endpoints": 16,
+   "readable": 16,
+   "usable": 2
+  },
+  {
+   "api": "impala.travel:hotels",
+   "url": "https://api.apis.guru/v2/specs/impala.travel/hotels/1.003/openapi.json",
+   "reason": "too large (450861 bytes)"
+  },
+  {
+   "api": "amazonaws.com:kinesisanalytics",
+   "url": "https://api.apis.guru/v2/specs/amazonaws.com/kinesisanalytics/2015-08-14/openapi.json",
+   "reason": "too large (206404 bytes)"
+  },
+  {
+   "api": "nexmo.com:voice",
+   "url": "https://api.apis.guru/v2/specs/nexmo.com/voice/1.3.10/openapi.json",
+   "reason": "only 2 usable GET endpoints",
+   "get_json_endpoints": 2,
+   "readable": 2,
+   "usable": 2
+  },
+  {
+   "api": "apisetu.gov.in:saralharyana",
+   "url": "https://api.apis.guru/v2/specs/apisetu.gov.in/saralharyana/3.0.0/openapi.json",
+   "reason": "only 0 usable GET endpoints",
+   "get_json_endpoints": 0,
+   "readable": 0,
+   "usable": 0
+  },
+  {
+   "api": "ote-godaddy.com:countries",
+   "url": "https://api.apis.guru/v2/specs/ote-godaddy.com/countries/1.0.0/openapi.json",
+   "reason": "only 0 usable GET endpoints",
+   "get_json_endpoints": 2,
+   "readable": 2,
+   "usable": 0
+  },
+  {
+   "api": "just-eat.co.uk",
+   "url": "https://api.apis.guru/v2/specs/just-eat.co.uk/1.0.0/openapi.json",
+   "reason": "too large (1157685 bytes)"
+  },
+  {
+   "api": "bitbucket.org",
+   "url": "https://api.apis.guru/v2/specs/bitbucket.org/2.0/openapi.json",
+   "reason": "too large (1205553 bytes)"
+  },
+  {
+   "api": "truanon.com",
+   "url": "https://api.apis.guru/v2/specs/truanon.com/1.0.0/openapi.json",
+   "reason": "only 0 usable GET endpoints",
+   "get_json_endpoints": 0,
+   "readable": 0,
+   "usable": 0
+  }
+ ]
+}
