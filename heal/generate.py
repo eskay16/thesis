@@ -77,7 +77,6 @@ def _is_param(segment):
 
 
 def _param_positions(path):
-    """{segment index: parameter name} for every path parameter."""
     return {i: seg[1:-1] for i, seg in enumerate(_segments(path)) if _is_param(seg)}
 
 
@@ -86,7 +85,6 @@ def _static_words(path):
 
 
 def map_path_params(old_path, new_path):
-    """Map old parameter names to new ones by position, or None if the positions differ."""
     old_params, new_params = _param_positions(old_path), _param_positions(new_path)
     if old_params.keys() != new_params.keys():
         return None

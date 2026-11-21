@@ -1,0 +1,56 @@
+provider: FastAPI
+consumer_version: 0.1.0
+provider_version: 0.1.0
+target_url: null
+llm:
+  prompt_version: mapping_v1
+  type_check: true
+  called: true
+  checks:
+    hallucination: 0
+    invalid_target: 0
+    type_mismatch: 0
+    duplicate_target: 0
+    conflicting: 0
+    omitted: 0
+    not_asked: 0
+    invalid_confidence: 0
+    confidence_clamped: 0
+    invalid_path_params: 0
+    method_mismatch: 0
+    method_normalised: 0
+  model: openai/gpt-oss-120b
+  reasoning_effort: low
+  cache_key: 21c7f4e47be6f93058f652a8a3f6c9f8e9fffce218a5a6f2af8c33afbcd955c6
+  usage:
+    queue_time: 0.19184158
+    prompt_tokens: 879
+    prompt_time: 0.045999573
+    completion_tokens: 247
+    completion_time: 0.517175886
+    total_tokens: 1126
+    total_time: 0.563175459
+    completion_tokens_details:
+      reasoning_tokens: 109
+  unpaired_reasons: {}
+
+endpoints:
+  - method: GET
+    old_path: /users/{user_id}
+    new_path: /customers/{customer_id}
+    path_params:
+      user_id: customer_id
+    confidence: 0.9
+    response_mappings:
+      - old: id
+        new: id
+        confidence: 0.95
+        reason: Same name and type
+      - old: customer_name
+        new: customer.fullName
+        confidence: 0.9
+        reason: Name and type correspond
+      - old: amount
+        new: totalAmount
+        confidence: 0.9
+        reason: Numeric totals correspond

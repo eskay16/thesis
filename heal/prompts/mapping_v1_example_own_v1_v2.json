@@ -1,0 +1,1 @@
+{"changed_endpoints":[],"removed_endpoints":[{"endpoint":"GET /users/{user_id}","fields":{"id":"integer","customer_name":"string","amount":"number"}}],"added_endpoints":[{"endpoint":"GET /customers/{customer_id}","fields":{"id":"integer","customer.fullName":"string","totalAmount":"number"}}]}

@@ -9,9 +9,9 @@ V1_ANNA = {"id": 1, "customer_name": "Anna Smith", "amount": 99.9}
 
 
 class FakeProvider:
- 
+
     def __init__(self, routes):
-        self.routes = routes  # {path: httpx.Response}
+        self.routes = routes
         self.calls = []
 
     def __call__(self, url, params=None):

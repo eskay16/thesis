@@ -2,6 +2,7 @@ import argparse
 import csv
 import importlib
 import io
+import json
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -87,16 +88,25 @@ def run(cases_dir=ROOT / "cases", generator=DEFAULT_GENERATOR, split=ALL):
         truth = yaml.safe_load((cases_dir / case["truth"]).read_text())
         old_spec = load_spec(cases_dir / truth["old_spec"])
         new_spec = load_spec(cases_dir / truth["new_spec"])
+        generated = {}
         try:
             generated = generate(old_spec, new_spec)
             outcome, reason, detail = score_case(truth, generated)
         except Exception as e:
-            outcome, reason, detail = ERROR, "generator_error", f"{type(e).__name__}: {e}"
+            if getattr(e, "abort_run", False):
+                raise
+            outcome, reason, detail = ERROR, getattr(e, "reason", "generator_error"), f"{type(e).__name__}: {e}"
+        llm = generated.get("llm") or {}
+        usage = llm.get("usage") or {}
         rows.append({
             "id": case["id"], "split": split_of(case["spec"]), "spec": case["spec"], "type": case["type"],
             "variant": case["variant"],
             "expected": truth["change"]["expected"], "description": truth["change"]["description"],
             "outcome": outcome, "reason": reason, "detail": detail,
+            "checks": json.dumps(llm.get("checks"), sort_keys=True) if llm else "",
+            "tokens": usage.get("total_tokens", "") if usage else "",
+            "settings": json.dumps({k: llm.get(k) for k in ("model", "reasoning_effort", "prompt_version", "type_check")
+                                    if llm.get(k) is not None}, sort_keys=True) if llm else "",
         })
     return rows
 
@@ -145,13 +155,30 @@ def results_markdown(rows, generator=DEFAULT_GENERATOR, split=ALL):
     reason_rows = [[t, o, reason or "-", str(n)] for (t, o, reason), n in
                    sorted(reasons.items(), key=lambda kv: (CHANGE_TYPES.index(kv[0][0]), kv[0][1], kv[0][2]))]
 
+    checks = Counter()
+    settings = set()
+    tokens = 0
+    for r in rows:
+        if r.get("checks"):
+            checks.update(json.loads(r["checks"]))
+        if r.get("settings") and '"model"' in r["settings"]:
+            settings.add(r["settings"])
+        if isinstance(r.get("tokens"), int):
+            tokens += r["tokens"]
+
     out = io.StringIO()
     out.write(f"# Benchmark results: `{generator}`, {split} split\n\n")
     out.write(f"{len(rows)} cases. For traps the correct answer is to refuse, so a refused trap counts as correct. "
               "Error means the generator crashed; it is never counted as a refusal.\n\n")
+    if settings:
+        out.write("Generator settings: " + "; ".join(sorted(settings)) + "\n\n")
     out.write("## By change type\n\n" + _table(["Change", "Expected"] + cols, main) + "\n\n")
     out.write("## By variant\n\n" + _table(["Change", "Variant"] + cols, variants) + "\n\n")
     out.write("## By base spec\n\n" + _table(["Spec"] + cols, specs) + "\n\n")
+    if checks:
+        check_rows = [[name, str(n)] for name, n in sorted(checks.items())]
+        out.write("## Generator checks\n\n" + _table(["Check", "Count"], check_rows) + "\n\n")
+        out.write(f"Tokens used (from the responses, including cached ones): {tokens}\n\n")
     if reason_rows:
         out.write("## Why cases were not correct\n\n" + _table(["Change", "Outcome", "Reason", "Cases"], reason_rows)
                   + "\n")
