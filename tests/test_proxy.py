@@ -14,8 +14,9 @@ class FakeProvider:
         self.routes = routes
         self.calls = []
 
-    def __call__(self, url, params=None):
-        self.calls.append((url, list(params or [])))
+    def __call__(self, request):
+        url = str(request.url).split("?", 1)[0]
+        self.calls.append((url, list(request.url.params.multi_items())))
         path = url[len(proxy_main.TARGET_URL):]
         if path in self.routes:
             return self.routes[path]
@@ -27,9 +28,15 @@ def client():
     return TestClient(proxy_main.app)
 
 
+def use_transport(monkeypatch, handler):
+    shared = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(proxy_main.app.state, "client", shared, raising=False)
+    return shared
+
+
 def use_provider(monkeypatch, routes):
     fake = FakeProvider(routes)
-    monkeypatch.setattr(proxy_main.httpx, "get", fake)
+    use_transport(monkeypatch, fake)
     return fake
 
 
@@ -68,10 +75,10 @@ def test_query_string_is_forwarded(monkeypatch, client):
 
 
 def test_unreachable_provider_gives_502(monkeypatch, client):
-    def down(url, params=None):
-        raise httpx.ConnectError("connection refused")
+    def down(request):
+        raise httpx.ConnectError("connection refused", request=request)
 
-    monkeypatch.setattr(proxy_main.httpx, "get", down)
+    use_transport(monkeypatch, down)
     assert client.get("/users/1").status_code == 502
 
 
@@ -107,3 +114,25 @@ def test_entry_with_empty_mappings_is_not_activated(monkeypatch, client):
     assert response.status_code == 404
     assert response.json() != {}
     assert fake.calls[0][0] == proxy_main.TARGET_URL + "/users/7"
+
+
+def test_requests_reuse_the_shared_client(monkeypatch, client):
+    fake = use_provider(monkeypatch, {"/customers/1": httpx.Response(200, json=V2_ANNA)})
+
+    def no_new_client(*args, **kwargs):
+        raise AssertionError("a new HTTP client was created for a request")
+
+    monkeypatch.setattr(proxy_main.httpx, "get", no_new_client)
+    monkeypatch.setattr(proxy_main.httpx, "AsyncClient", no_new_client)
+    monkeypatch.setattr(proxy_main.httpx, "Client", no_new_client)
+    for _ in range(3):
+        assert client.get("/users/1").json() == V1_ANNA
+    assert len(fake.calls) == 3
+
+
+def test_lifespan_creates_and_closes_one_shared_client():
+    with TestClient(proxy_main.app):
+        shared = proxy_main.app.state.client
+        assert isinstance(shared, httpx.AsyncClient)
+        assert not shared.is_closed
+    assert shared.is_closed

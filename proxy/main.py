@@ -1,5 +1,6 @@
 import logging
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import httpx
@@ -10,7 +11,23 @@ from heal.paths import fill_path, match_path
 from heal.transform import transform
 from heal.validate import active_endpoints, rejected_endpoints
 
-app = FastAPI()
+PROVIDER_TIMEOUT = 30
+
+
+def make_client():
+    return httpx.AsyncClient(timeout=PROVIDER_TIMEOUT)
+
+
+@asynccontextmanager
+async def lifespan(app):
+    app.state.client = make_client()
+    try:
+        yield
+    finally:
+        await app.state.client.aclose()
+
+
+app = FastAPI(lifespan=lifespan)
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 YAML_PATH = Path(os.environ.get("HEAL_MAPPING", ROOT_DIR / "mappings" / "customer_v1_v2.yaml"))
@@ -50,13 +67,15 @@ def as_is(response):
 
 
 @app.get("/{file_path:path}")
-def handle_get(file_path: str, request: Request):
+async def handle_get(file_path: str, request: Request):
     path = "/" + file_path
     endpoint, params = find_endpoint("GET", path)
     target_path = path if endpoint is None else new_path_for(endpoint, params)
 
     try:
-        response = httpx.get(TARGET_URL + target_path, params=list(request.query_params.multi_items()))
+        response = await request.app.state.client.get(
+            TARGET_URL + target_path, params=list(request.query_params.multi_items())
+        )
     except httpx.RequestError:
         raise HTTPException(status_code=502, detail="Provider could not be reached")
 
