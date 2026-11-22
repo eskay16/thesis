@@ -29,6 +29,8 @@ from benchmark.mutate import (
     trap_name_split,
 )
 from heal.detect import extract_endpoints
+from heal.paths import flatten, get_path
+from heal.validate import json_kind
 
 ROOT = Path(__file__).resolve().parent.parent
 SHOP = json.loads((ROOT / "benchmark/base_specs/fixture_shop.json").read_text())
@@ -346,3 +348,91 @@ def test_run_filters_by_split(tmp_path):
     build(base_dir, out)
     assert {r["spec"] for r in run(out, split="test")} == {"guru_shop"}
     assert {r["spec"] for r in run(out, split="dev")} == {"own_shop"}
+
+
+def _data(out, case_id):
+    return json.loads((out / case_id / "data.json").read_text())
+
+
+def _case(out, change_type, variant=None):
+    index = json.loads((out / "index.json").read_text())["cases"]
+    return next(c["id"] for c in index if c["type"] == change_type and (variant is None or c["variant"] == variant))
+
+
+def test_data_generator_does_not_import_the_system_under_test():
+    assert "heal" not in (ROOT / "benchmark/data.py").read_text()
+
+
+def test_every_case_has_five_entities_and_mapped_values_are_copied(tmp_path):
+    out = _build(tmp_path, "cases")
+    for case in json.loads((out / "index.json").read_text())["cases"]:
+        data = _data(out, case["id"])
+        truth = yaml.safe_load((out / case["truth"]).read_text())
+        assert data["entities"] == 5 and len(data["samples"]) == 5
+        for sample in data["samples"]:
+            for m in truth["endpoints"][0]["response_mappings"]:
+                assert get_path(sample["new"], m["new"]) == get_path(sample["old"], m["old"])
+
+
+def test_data_is_reproducible(tmp_path):
+    a, b = _build(tmp_path, "a"), _build(tmp_path, "b")
+    for path in a.rglob("data.json"):
+        assert path.read_text() == (b / path.relative_to(a)).read_text()
+
+
+def test_endpoint_rename_data_uses_the_new_parameter_names(tmp_path):
+    out = _build(tmp_path, "cases")
+    data = _data(out, _case(out, ENDPOINT_RENAME))
+    old_names = set(data["samples"][0]["old_params"])
+    new_names = set(data["samples"][0]["new_params"])
+    assert data["old_endpoint"] != data["new_endpoint"]
+    assert len(old_names) == len(new_names)
+
+
+def test_name_split_data_splits_the_full_name(tmp_path):
+    out = _build(tmp_path, "cases")
+    for variant in ("plain", "first_name_kept"):
+        case_id = _case(out, TRAP_NAME_SPLIT, variant)
+        truth = yaml.safe_load((out / case_id / "truth.yaml").read_text())
+        (name_field,) = truth["change"]["refuse"]
+        for sample in _data(out, case_id)["samples"]:
+            full = sample["old"]
+            for part in name_field.split("."):
+                full = full[part]
+            if isinstance(full, str) and " " in full:
+                first, last = full.split(" ", 1)
+                assert last in json.dumps(sample["new"]) and first in json.dumps(sample["new"])
+
+
+def test_type_change_data_has_the_new_type(tmp_path):
+    out = _build(tmp_path, "cases")
+    for case in json.loads((out / "index.json").read_text())["cases"]:
+        if case["type"] != TRAP_TYPE_CHANGE:
+            continue
+        truth = yaml.safe_load((out / case["truth"]).read_text())
+        mapped = {m["new"] for m in truth["endpoints"][0]["response_mappings"]}
+        for sample in _data(out, case["id"])["samples"]:
+            for field, item in flatten(sample["new"]).items():
+                if field not in mapped and item is not None:
+                    assert json_kind(item) in ("string", "number")
+
+
+def test_low_variety_fields_exist(tmp_path):
+    out = _build(tmp_path, "cases")
+    profiles = [p for path in out.rglob("data.json") for p in json.loads(path.read_text())["profiles"].values()]
+    assert "constant" in profiles and "sparse" in profiles and "varied" in profiles
+
+
+def test_validation_turns_the_d14_error_into_a_refusal_and_never_adds_a_wrong_mapping(tmp_path):
+    out = _build(tmp_path, "cases")
+    plain = {r["id"]: r for r in run(out)}
+    for policy in ("refuse", "accept"):
+        validated = {r["id"]: r for r in run(out, validate=policy)}
+        for case_id, row in validated.items():
+            if row["outcome"] == WRONG:
+                assert plain[case_id]["outcome"] == WRONG
+        d14 = [i for i, r in plain.items() if r["variant"] == "first_name_kept" and r["outcome"] == WRONG]
+        assert d14
+        assert all(validated[i]["outcome"] == CORRECT for i in d14)
+    md = results_markdown(list(validated.values()), validate="accept")
+    assert "## Validation verdicts (field mappings)" in md and "inconclusive verdicts: accept" in md

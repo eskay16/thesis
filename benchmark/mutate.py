@@ -10,6 +10,7 @@ from pathlib import Path
 import yaml
 
 from benchmark import names as N
+from benchmark.data import case_data
 from heal.detect import HTTP_METHODS, extract_endpoints, pick_success_response, resolve_ref
 
 SEED = 2026
@@ -534,6 +535,9 @@ def build(base_dir=ROOT / "base_specs", out_dir=ROOT / "cases", n=CASES_PER_TYPE
                 (case_dir / "truth.yaml").write_text(
                     yaml.dump(truth, Dumper=_IndentedDumper, sort_keys=False, allow_unicode=True)
                 )
+                old_fields = extract_endpoints(mutation.old_spec)[mutation.old_endpoint] or {}
+                data = case_data(mutation, old_fields, f"{seed}:{case_id}:data")
+                (case_dir / "data.json").write_text(json.dumps(data, indent=1, ensure_ascii=False))
                 index.append({"id": case_id, "spec": base.name, "type": change_type,
                               "variant": mutation.variant, "truth": _rel(case_dir / "truth.yaml", out_dir)})
     (out_dir / "index.json").write_text(json.dumps({"seed": seed, "cases_per_type": n, "cases": index}, indent=1))

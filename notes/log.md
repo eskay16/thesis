@@ -844,3 +844,193 @@ least 6 more of low's correct mappings than of medium's. It is still testable on
 makes no wrong mapping on the dev split, so the dev split can no longer show the value check removing an LLM error:
 that has to come from the test split and from the rule-based generator (4 wrong on the dev split, all D14-type
 cases). This was the one prompt revision allowed before the test split (one-revision rule above).
+
+## Week 7 : Validation (RQ2)
+
+### D24: `has_path`, and endpoint entries with empty mappings are never activated
+Two requirements collected earlier, built before the value check:
+- `has_path(data, path)` (`heal/paths.py`) answers whether a field exists, also when its value is null. This closes
+  the open point of D2: `get_path` returns None for both cases. `transform()` keeps the D2 behaviour (a missing
+  field is written as None), but now logs a warning only when the field is really missing from the provider's
+  response, not when the provider sent null (the old `print` warned for both).
+- `heal/validate.py` holds the activation rules. The first one (D23): an endpoint entry with empty or absent
+  `response_mappings` is never activated, whichever generator produced it. Such an entry would make the proxy
+  return `{}`, which looks like success. The proxy only matches requests against `active_endpoints(...)` and logs
+  every entry it does not activate at start-up. A rejected entry is treated like any path without a mapping (D15):
+  the request is forwarded unchanged, so the consumer sees a visible failure (the provider's 404 for a renamed
+  endpoint, or the new response shape) instead of an empty success.
+  Example that needs this rule: the rule-based generator writes a changed endpoint whose only field is a refused
+  synonym (`zip` -> `postal_code`) as an entry with no mappings (tested). The LLM generator's
+  `inconsistent_pairing` check (D23) covers only pairings, not this case.
+The value check and the accept / refuse decision will be added to `heal/validate.py`.
+
+## RQ1 results: rule-based vs LLM generator (test split)
+Test split: the 5 APIs.guru specs, 138 cases. Rule-based: benchmark run 3 (D19). LLM: prompt v2 with
+`reasoning_effort` low (D23), frozen before the first test-split call; 121 calls (17 same-name type changes need no
+call), 144,217 tokens (about 1,190 per call), every code-side check 0. Files: `benchmark/results/run3_test.md` and
+`benchmark/results/llm_v2_low_test.md`, each with a `_cases.csv`.
+
+| Change | Cases | Rule-based C / W / R | LLM C / W / R |
+|---|---|---|---|
+| field_rename | 25 | 17 / 0 / 8 | 24 / 0 / 1 |
+| field_relocation | 25 | 25 / 0 / 0 | 24 / 0 / 1 |
+| endpoint_rename | 9 | 9 / 0 / 0 | 7 / 0 / 2 |
+| response_wrapper | 19 | 17 / 0 / 2 | 19 / 0 / 0 |
+| trap_unrelated | 25 | 25 / 0 / 0 | 25 / 0 / 0 |
+| trap_name_split | 10 | 6 / 4 / 0 | 10 / 0 / 0 |
+| trap_type_change | 25 | 25 / 0 / 0 | 25 / 0 / 0 |
+| **all changes** | 78 | 68 / 0 / 10 | 74 / 0 / 4 |
+| **all traps** | 60 | 56 / 4 / 0 | 60 / 0 / 0 |
+| **all** | 138 | 124 / 4 / 10 (89.9%) | 134 / 0 / 4 (97.1%) |
+
+By variant, where they differ (C / W / R): synonym rename 0 / 0 / 8 vs 7 / 0 / 1; `first_name_kept` 1 / 4 / 0 vs
+5 / 0 / 0; wrapper 17 / 0 / 2 vs 19 / 0 / 0; endpoint rename 9 / 0 / 0 vs 7 / 0 / 2; relocation under a generic
+parent 22 / 0 / 0 vs 21 / 0 / 1. All other variants are identical for both generators.
+
+Case by case: both correct 121; only the LLM correct 13 (9 the rules refused, 4 the rules got wrong); only the rules
+correct 3; neither 1.
+- Wrong mappings: rules 4, LLM 0. All 4 rule errors are the D14 case (`name` -> `lastName` while `firstName` already
+  exists); the LLM refused all 5 `first_name_kept` cases on the test split, as it did on the dev split under v2.
+- Synonyms (D10): the LLM repaired 7 of 8 (`updatedAt -> modifiedAt`, `id -> identifier` three times,
+  `createdAt -> creationDate`, `updated -> lastModified`, `phone_number -> telephone`), the rules none. Both refused
+  `kind -> type` (LLM: "no matching new field"; rules: score 0, D21 note on `no_candidate`).
+- Wrappers: the LLM repaired the 2 cases the rules refused as ambiguous (two candidates ending in the same last part).
+- Endpoint renames: the LLM left 2 of 9 unpaired (`/events/{eventId} -> /activities/{activityId}`,
+  `/items/{itemUuid}/files/{fileUuid} -> /products/{productUuid}/files/{fileUuid}`), each with "No (added) endpoint
+  matches resource", although the added endpoint returns exactly the same fields. Same behaviour as
+  `/categories -> /topics` on the dev split; this is the resource-rename threat to validity of D22: a renamed path
+  may really be a different resource, and the benchmark assumes it is not.
+- Relocation: the LLM refused `dependencies -> info.dependencies` (an array field; "no matching field", confidence
+  0.6).
+
+Answer to RQ1 on this benchmark: the LLM generator repairs more changes (74 vs 68 of 78) and makes no wrong mapping
+(0 vs 4), at the cost of API calls (about 144K tokens for the test split) and a non-deterministic model whose answers
+are kept in the cache. The rules are free, deterministic and explainable, and better only on endpoint renames.
+
+Consequence for RQ2: on the test split the LLM has no wrong mapping for validation to remove, so the value check's
+benefit there can only be shown on the rule-based generator's 4 D14 errors; for both generators the test split
+measures its cost (correct repairs lost to inconclusive verdicts). The low-vs-medium prediction (D22, D23) remains a
+dev-split check.
+
+Caveats: one run per generator (the LLM is not deterministic even at temperature 0, D21); small cells (prefix 1,
+name split 10, endpoint rename 9); renames come from fixed lists (D16); gpt-oss-120b may have seen these public specs
+during training. The mutated names are synthetic, so memorising a spec does not give the answer, but familiarity
+with an API's vocabulary might still help.
+
+### D25: Value check (design, fixed before the first validated run)
+During a migration the old provider is usually still running, or its responses are recorded. For a few entities,
+the validator fetches the old and the new response for the same path parameters and compares, for every proposed
+field mapping, the old value with the value the mapping would copy from the new response.
+
+Verdict per field mapping (`heal/validate.py`, `field_verdict`):
+- contradicted: for at least one entity the values differ, the new field is missing while the old value was not
+  null, or the old value was null and the new one is not (the consumer used to receive null);
+- confirmed: no contradiction, and the old values that matched include at least `MIN_DISTINCT_VALUES` = 2
+  different values;
+- inconclusive: otherwise, i.e. every comparable entity had the same value (whatever the type: boolean, enum,
+  constant string, number), or nothing was comparable (null on both sides, field absent, or no samples).
+  An entity whose old response lacks the field, or where the old value is null and the new field is missing, gives
+  no information.
+The decision is made by the values seen, not by the field's type: a boolean is confirmable whenever it varies.
+Comparison is strict by JSON type: booleans never equal numbers, strings never equal numbers (`"42"` vs 42 is a
+contradiction), integers and floats are the same JSON number type (1 == 1.0). Python's `True == 1` would otherwise
+let a boolean mapped from an integer field be confirmed; each such pair has a test.
+
+Policy for inconclusive verdicts, chosen now, before seeing any numbers: **refuse is the primary policy**, because
+the thesis rests on "refusing is safe; a wrong mapping is the danger", and accepting an unverified mapping
+contradicts that. Accept is reported as the secondary policy, to show what that safety costs in lost repairs.
+Contradicted mappings are always dropped. One exemption: an unchanged field of a changed endpoint (same path, same
+name) is not a repair, so it is not dropped for being inconclusive; dropping it would break the consumer for no
+reason. An entry left without mappings is not activated (D24). A mapping for which no samples exist (e.g. a pairing
+with an endpoint the case has no data for) is inconclusive.
+
+Benchmark data (`benchmark/data.py`, independent of `heal/` as in D16): `ENTITIES` = 5 per case (synthetic data
+costs nothing; in live use every extra entity costs a pair of provider requests). Old values are generated from the
+old schema by type and name, with seeded randomness per case: person names, e-mails, dates, ids, URLs, codes;
+small enums for names such as `status`, `type`, `currency`; small integers (0-3) for counts and levels; booleans
+drawn per entity. Low variety is built in deliberately: `CONSTANT_SHARE` = 0.10 of fields have the same value for
+every entity, and `SPARSE_SHARE` = 0.10 have null or an empty string for one or two entities. New values are derived
+from the ground truth: renamed, relocated and wrapped fields carry the old value; an unrelated new field gets an
+independent value of its own type; a split name becomes the first and last part of the full name (and in
+`first_name_kept` the old `first_name` is the first part); a changed type gets a converted value. These parameters
+are fixed now and not tuned on results. `evaluate.py --validate refuse|accept` validates the generated mapping
+against the case's `data.json` before scoring, with the same outcomes, so before and after are directly comparable.
+
+Framing (threat to validity): the new values are derived from the ground truth, so on the benchmark a correct
+mapping can only be confirmed or inconclusive and a wrong one only contradicted or inconclusive. Benchmark results
+are therefore an upper bound, measured under the assumption that the provider's data behaves as described. What
+the benchmark measures meaningfully: how many wrong mappings validation catches given realistic data; how many
+correct repairs are lost to inconclusive verdicts; how often a wrong mapping slips through by coincidence (only
+possible between low-variety fields). The prefix doubt of D22 cannot be tested this way, because renames keep their
+value by construction. The live run on my own services (v1 and v2 providers both running) is the one real-data case.
+
+Expected results, written before the first validated run:
+1. Every D14 wrong mapping is contradicted ("Anna Smith" vs "Smith"): the rule-based generator goes from 4 wrong to
+   0 wrong on the dev split and on the test split, under both policies; those cases become correct.
+2. Validation never creates a wrong mapping; it only removes mappings. No case is wrong after validation that was
+   not wrong before.
+3. Accept policy: correct repairs are kept except the few that are contradicted (none expected, since correct
+   mappings carry the old value); the LLM's test-split result stays 134 / 0 / 4.
+4. Refuse policy: the cost falls mainly on changes with many target fields. An endpoint rename or a wrapper is
+   correct only if every field is confirmed, and with roughly one field in five of low variety, most such cases are
+   refused. Single-field changes (rename, relocation) mostly stay correct, with a loss in the order of 10-20%.
+5. Coincidence slips: none expected for these two generators, because neither maps trap fields to low-variety
+   fields in the unvalidated runs (all `trap_unrelated` correct after D19 for the rules; all traps correct for the
+   LLM). The benchmark can therefore show the mechanism but will measure few or no slips.
+
+### Validation results on the benchmark (week 7)
+`evaluate.py --validate refuse|accept` for the rule-based generator (run 3) and the LLM generator (v2, low), on the
+dev and the test split. The LLM answers came from the cache (no new API calls); before validating, all four
+unvalidated runs were reproduced row for row. Files: `benchmark/results/run3_validated_{refuse,accept}_{dev,test}.*`,
+`llm_v2_low_validated_{refuse,accept}_{dev,test}.*`, and `llm_v2_medium_validated_{refuse,accept}_dev.*` for the D22
+prediction.
+
+Test split (138 cases), correct / wrong / refused:
+
+| Change | Cases | Rules | Rules + V refuse | Rules + V accept | LLM | LLM + V refuse | LLM + V accept |
+|---|---|---|---|---|---|---|---|
+| field_rename | 25 | 17/0/8 | 15/0/10 | 17/0/8 | 24/0/1 | 22/0/3 | 24/0/1 |
+| field_relocation | 25 | 25/0/0 | 22/0/3 | 25/0/0 | 24/0/1 | 21/0/4 | 24/0/1 |
+| endpoint_rename | 9 | 9/0/0 | 3/0/6 | 9/0/0 | 7/0/2 | 3/0/6 | 7/0/2 |
+| response_wrapper | 19 | 17/0/2 | 5/0/14 | 17/0/2 | 19/0/0 | 5/0/14 | 19/0/0 |
+| trap_unrelated | 25 | 25/0/0 | 25/0/0 | 25/0/0 | 25/0/0 | 25/0/0 | 25/0/0 |
+| trap_name_split | 10 | 6/4/0 | 10/0/0 | 10/0/0 | 10/0/0 | 10/0/0 | 10/0/0 |
+| trap_type_change | 25 | 25/0/0 | 25/0/0 | 25/0/0 | 25/0/0 | 25/0/0 | 25/0/0 |
+| **all** | 138 | 124/4/10 | 105/0/33 | 128/0/10 | 134/0/4 | 111/0/27 | 134/0/4 |
+
+Dev split (69 cases): rules 60/4/5, + V refuse 57/0/12, + V accept 64/0/5; LLM 68/0/1, + V refuse 60/0/9,
++ V accept 68/0/1. Field-mapping verdicts on the test split: rules 1,856 confirmed, 4 contradicted, 229
+inconclusive (11%); LLM 1,790 confirmed, 0 contradicted, 222 inconclusive (11%).
+
+Check against the expected results of D25:
+1. Confirmed. All 4 D14 errors of the rules are contradicted, on the dev and on the test split, under both
+   policies, and those cases become correct. They are the only contradicted verdicts in all runs: no correct
+   mapping was contradicted.
+2. Confirmed. Validation created no wrong mapping. After validation neither generator makes a wrong mapping on
+   either split, under either policy.
+3. Confirmed. Under accept the LLM's results are unchanged (134/0/4 and 68/0/1), and the rules gain exactly the
+   4 D14 cases (128/0/10 and 64/0/5).
+4. Confirmed, at the lower end. Under refuse every lost repair (23 per generator on the test split) is a target
+   field with an inconclusive verdict. Changes with many target fields lose most: wrappers 17 -> 5 (rules) and
+   19 -> 5 (LLM), endpoint renames 9 -> 3 and 7 -> 3. Single-field changes lose 8-12% (renames 17 -> 15 and
+   24 -> 22, relocations 25 -> 22 and 24 -> 21), slightly below the predicted 10-20%.
+5. Confirmed. No coincidence slips. Neither generator proposed a wrong mapping between low-variety fields, so the
+   benchmark shows the mechanism but cannot measure how often it happens.
+D22/D23 prediction (dev split): with the value check, low beats medium under both policies (refuse: 60 vs 55;
+accept: 68 vs 63), as predicted.
+
+Interpretation:
+- Validation removed every wrong mapping these generators made (the 4 D14 cases). The price of the primary
+  policy (refuse) is about 23 correct repairs per generator on the test split, concentrated in wrappers and
+  endpoint renames, where every one of many fields must be confirmed. Under refuse the gap between the generators
+  shrinks from 10 to 6 cases, because both lose the same many-field cases.
+- Accept keeps every repair and still removes the D14 errors here, but only because a correct mapping cannot be
+  contradicted on this benchmark (upper bound, D25). With real data, accept would let through any wrong mapping
+  whose values happen to be inconclusive.
+- The scoring is all-or-nothing per case: a wrapper with one inconclusive field among ten counts as refused,
+  although the nine confirmed fields would still be repaired. A field-level repair rate would show the partial
+  repairs; a possible addition for week 8.
+- The cost of refuse scales with the data parameters fixed in D25 (5 entities, 10% constant, 10% sparse fields).
+  More entities would make fewer fields inconclusive in live use, at the cost of more provider requests.
+
+Live run on my own services: to be added.

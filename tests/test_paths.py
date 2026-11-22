@@ -1,5 +1,5 @@
 import pytest
-from heal.paths import get_path, set_path, flatten, fill_path, match_path
+from heal.paths import get_path, has_path, set_path, flatten, fill_path, match_path
 
 
 def test_get_path_top_level():
@@ -119,3 +119,20 @@ def test_fill_path_missing_key_raises():
 def test_match_then_fill_renames_endpoint():
     params = match_path("/users/{user_id}", "/users/42")
     assert fill_path("/customers/{user_id}", params) == "/customers/42"
+
+
+def test_has_path_tells_null_apart_from_missing():
+    assert has_path({"a": None}, "a") is True
+    assert get_path({"a": None}, "a") is None
+    assert has_path({}, "a") is False
+
+
+def test_has_path_nested_and_falsy():
+    assert has_path({"a": {"b": {"c": 0}}}, "a.b.c") is True
+    assert has_path({"a": {"b": None}}, "a.b") is True
+    assert has_path({"a": {"b": 1}}, "a.c") is False
+
+
+def test_has_path_through_non_dict():
+    assert has_path({"customer": "Anna"}, "customer.fullName") is False
+    assert has_path({"customer": None}, "customer.fullName") is False

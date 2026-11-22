@@ -39,3 +39,12 @@ def test_transform_does_not_change_input():
     v2 = {"id": 1, "customer": {"fullName": "Anna Smith"}, "totalAmount": 99.9}
     transform(v2, MAPPING)
     assert v2 == {"id": 1, "customer": {"fullName": "Anna Smith"}, "totalAmount": 99.9}
+
+
+def test_missing_field_is_logged_but_null_is_not(caplog):
+    mapping = [{"old": "customer_name", "new": "customer.fullName"}, {"old": "amount", "new": "totalAmount"}]
+    with caplog.at_level("WARNING", logger="heal.transform"):
+        result = transform({"customer": {"fullName": None}}, mapping)
+    assert result == {"customer_name": None, "amount": None}
+    messages = [r.getMessage() for r in caplog.records]
+    assert messages == ["totalAmount is missing from the provider's response"]

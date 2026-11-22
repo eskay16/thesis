@@ -89,3 +89,21 @@ def test_path_params_are_renamed(monkeypatch, client):
     fake = use_provider(monkeypatch, {"/customers/7": httpx.Response(200, json={"id": 7})})
     assert client.get("/users/7").json() == {"id": 7}
     assert fake.calls[0][0] == proxy_main.TARGET_URL + "/customers/7"
+
+
+def test_entry_with_empty_mappings_is_not_activated(monkeypatch, client):
+    monkeypatch.setattr(proxy_main, "MAPPING_FILE", {
+        "target_url": proxy_main.TARGET_URL,
+        "endpoints": [{
+            "method": "GET",
+            "old_path": "/users/{user_id}",
+            "new_path": "/customers/{customer_id}",
+            "path_params": {"user_id": "customer_id"},
+            "response_mappings": [],
+        }],
+    })
+    fake = use_provider(monkeypatch, {"/customers/7": httpx.Response(200, json={"id": 7})})
+    response = client.get("/users/7")
+    assert response.status_code == 404
+    assert response.json() != {}
+    assert fake.calls[0][0] == proxy_main.TARGET_URL + "/users/7"

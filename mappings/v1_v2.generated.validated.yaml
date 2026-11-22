@@ -1,0 +1,34 @@
+provider: customer-service
+consumer_version: 1
+provider_version: 2
+target_url: http://127.0.0.1:8002
+validation:
+  policy: refuse
+  min_distinct_values: 2
+  counts:
+    confirmed: 3
+    contradicted: 0
+    inconclusive: 0
+    dropped: 0
+
+endpoints:
+  - method: GET
+    old_path: /users/{user_id}
+    new_path: /customers/{customer_id}
+    path_params:
+      user_id: customer_id
+    confidence: 0.974
+    response_mappings:
+      - old: id
+        new: id
+        confidence: 1.0
+      - old: customer_name
+        new: customer.fullName
+        confidence: 0.7987
+      - old: amount
+        new: totalAmount
+        confidence: 0.7974
+    validation:
+      id: confirmed
+      customer_name: confirmed
+      amount: confirmed

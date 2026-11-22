@@ -1,3 +1,4 @@
+import logging
 import os
 from pathlib import Path
 
@@ -7,6 +8,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from heal.mapping import load_mapping
 from heal.paths import fill_path, match_path
 from heal.transform import transform
+from heal.validate import active_endpoints, rejected_endpoints
 
 app = FastAPI()
 
@@ -15,10 +17,15 @@ YAML_PATH = Path(os.environ.get("HEAL_MAPPING", ROOT_DIR / "mappings" / "custome
 MAPPING_FILE = load_mapping(YAML_PATH)
 TARGET_URL = MAPPING_FILE["target_url"]
 
+for _entry, _problems in rejected_endpoints(MAPPING_FILE):
+    logging.getLogger(__name__).warning(
+        "not activated: %s %s (%s)", _entry.get("method"), _entry.get("old_path"), ", ".join(_problems)
+    )
+
 
 def find_endpoint(method, path):
   
-    for endpoint in MAPPING_FILE.get("endpoints", []):
+    for endpoint in active_endpoints(MAPPING_FILE):
         if endpoint["method"].upper() != method.upper():
             continue
         params = match_path(endpoint["old_path"], path)

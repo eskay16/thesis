@@ -8,6 +8,15 @@ def get_path(data, path):
     return current
 
 
+def has_path(data, path):
+    current = data
+    for part in path.split("."):
+        if not isinstance(current, dict) or part not in current:
+            return False
+        current = current[part]
+    return True
+
+
 def set_path(data, path, value):
     parts = path.split(".")
     current = data
