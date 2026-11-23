@@ -1168,3 +1168,237 @@ a 1 ms direct call; the transformation itself costs microseconds, and rebuilding
 first measurement (34 ms) came from creating an HTTP client per request in the prototype, not from the approach.
 Both runs are reported. Limitations as in D26: one machine, sequential requests, no concurrency or load test,
 loopback network.
+
+## Week 9 : Self-healing at runtime (closing the loop)
+
+Until week 8, every step of the repair was started by hand: run the generator, run the validation, restart the
+proxy with the new file. The title promises a self-healing layer, so the loop has to close at runtime. Scope kept
+deliberately small: one controller that watches the provider and activates validated mappings, plus a reload in
+the proxy. Traffic-based triggers, trial periods with automatic rollback and a registry of earlier mappings were
+considered and left for future work (see the notes at the end of this week).
+
+### D28: A separate controller process (control plane) next to the proxy (data plane)
+Decision: the loop runs in its own process, `heal/controller.py`, not inside the proxy. The controller decides
+which mapping is active; the proxy only handles requests and swaps the mapping when told to.
+Reasoning: this is the split a service mesh makes between control plane and data plane, so the same layer can
+later serve several proxies (one per consumer-provider interaction, see D33). It also keeps the request path of
+the proxy free of the generator and the validation, so the proxy measured for RQ3 is unchanged.
+The loop (MAPE-K: monitor, analyse, plan, execute over shared knowledge):
+- monitor: every `--interval` seconds (default 2) fetch the provider's OpenAPI spec and hash it; a cycle runs only
+  when the hash differs from the last handled spec;
+- analyse: `diff_specs(contract, provider_spec)`, where the contract is the spec the consumer was written against
+  (here `specs/v1.json`). The consumer is affected if a contract endpoint is removed or lost a response field;
+- plan: if affected, generate a mapping (rule-based by default; `--generator` takes the LLM generator too) and
+  validate it (D29); if not affected, the plan is an empty mapping (pass-through), which also covers a provider
+  that rolls back to the contract version;
+- execute: write the mapping to the proxy's mapping file (temporary file plus rename, so the proxy never reads half
+  a file) and call `POST /_heal/reload` on the proxy;
+- knowledge: `events.jsonl` (every step with a timestamp), `versions/` (every activated mapping), `candidates/`
+  (mappings that were not, or only partly, activated, for a human).
+Validation decides automatically, with the `refuse` policy of D25: only confirmed mappings (and unchanged fields of
+unchanged endpoints) are activated. If no mapping is confirmed, nothing changes in the proxy and the cycle is
+reported as `escalated`; a partly confirmed mapping is activated and the rest escalated. A failed reload is retried
+at the next check; an escalated spec is not retried until the spec changes again.
+
+### D29: The proxy remembers correct responses; they replace the old provider in validation
+Problem: value-based validation (D25) compares the old provider's values with the new provider's. In a real
+deployment, v2 replaces v1 at the same address, so when the controller validates, v1 is gone.
+Decision: the proxy remembers, per contract endpoint and entity, the newest response it delivered that matches the
+contract (all contract fields present with the JSON type of the contract; `heal/monitor.py`), at most 20 entities
+per endpoint, in memory only. The controller reads them (`GET /_heal/samples`), fetches the same entities from the
+new provider with the candidate mapping's path, and passes the pairs to `validate_document`.
+Consequences:
+- an endpoint can only be repaired if the consumer used it, for at least two entities with different values
+  (`MIN_DISTINCT_VALUES`, D25), before the change. An endpoint first used after the change is escalated;
+- if the data changed between the remembered response and the check (an amount was updated), the field is
+  contradicted and refused. This errs on the safe side;
+- recording is on only when the proxy gets a contract (`HEAL_CONTRACT`); without it the request path is the RQ3
+  proxy plus one `is not None` check. With recording on, pass-through responses of contract endpoints are parsed
+  once more to be checked; that cost is measured in D34;
+- the remembered responses are consumer data; `/_heal/*` must not be reachable from outside (limitation below).
+
+### D30: Hot reload through an endpoint, not a file-time check
+Decision: `POST /_heal/reload` reads the mapping file again and swaps `MAPPING_FILE` and `TARGET_URL` in memory.
+A file that cannot be read or has no `target_url` is refused with 400 and the old mapping stays active. A mapping
+file that does not exist yet is an empty mapping when `HEAL_TARGET_URL` is set, so the proxy can start in
+pass-through before the controller has seen the provider.
+Reasoning: checking the file's modification time before every request costs a system call per request and would
+change the RQ3 numbers; an endpoint costs nothing per request. The swap is safe without a lock: a request reads
+the mapping and the target before its first `await`, and each is replaced by one assignment, so a request sees the
+old or the new mapping, never a mix.
+The path prefix `/_heal/` is now reserved: such requests are no longer forwarded to the provider (amends D15).
+
+### D31: What is not detected
+- A type change with the same field name (e.g. `amount` becomes a string) is not a removed field, so `diff_specs`
+  does not report it and the controller does not react. The proxy passes the provider's response on as before.
+- A change the provider makes without changing its published spec is not detected: the monitor watches the spec,
+  not the traffic.
+- Detection waits for the next spec check, so time to recovery depends on `--interval` (D32).
+
+### D32: Time to recovery (protocol and predictions fixed before measuring)
+Question: how long is the consumer broken after the provider deploys a breaking version?
+Setup (`benchmark/recovery.py`): v1 provider, proxy (recording on, no mapping) and controller run locally. A
+consumer written against v1 calls `GET /users/{1,2,3}` in turn every 0.1 s and compares every answer with the v1
+data. After 5 s of warm-up, v1 is stopped and v2 is started on the same port; the run continues 6 s (or interval
+plus 3 s) after v2 is up. 10 runs per controller interval; intervals 0.5, 2 and 5 s.
+Measured per run: time to recovery = first correct consumer response after v2 is up minus the moment v2 first
+answers; split into detection (`change_detected` event) and repair (`change_detected` to `activated`); consumer
+requests that failed after v2 was up; HTTP 200 responses with wrong data over the whole run; correct responses
+after the repair. The deploy gap (v1 stopped, v2 not yet up, the proxy answers 502) is reported separately: no
+layer in front of the provider can shorten it.
+Predictions:
+- detection is uniform between 0 and the interval, because the deployment is not synchronised with the checks:
+  mean about interval/2;
+- repair (rule-based generation, validation with 3 remembered entities, write, reload) takes tens of milliseconds;
+- time to recovery = detection + repair + at most one consumer period (0.1 s): mean about interval/2 + 0.1 s, so
+  about 0.35, 1.1 and 2.6 s; maximum about interval + 0.15 s;
+- failed requests after deploy are about time to recovery / 0.1 s;
+- wrong responses are 0 in every run: before the repair the consumer gets v2's own 404, after it the v1 shape;
+- every response after the repair is correct.
+
+First run (2 s interval, 10 runs; `benchmark/results/recovery_i2_nojitter.md`): time to recovery 0.63-0.79 s
+(median 0.68), detection 0.54-0.70 s, repair 22-33 ms, 6-7 failed requests, 0 wrong responses, all responses
+after the repair correct. The repair prediction held. The detection prediction did not, and the cause is my
+protocol, not the controller: detection was about 0.6 s in every run instead of spread over 0-2 s. The controller
+checks at fixed times after its start, and the deployment always came 5 s of warm-up plus the deploy gap (about
+0.55 s) after the start, so it always fell at the same point between two checks. The run measured one phase, not
+the distribution.
+Protocol amendment (before any further run): the warm-up is 5 s plus a random 0 to `interval` seconds (seeded,
+`--seed 2026`), so the deployment falls at a random point between two checks. Everything else is unchanged. The
+first run is kept and reported as the run without jitter.
+
+Preliminary results with jitter (2026-11-22, 10 runs per interval, rule-based generator), measured in a Linux
+container (Python 3.13, `RAPIDFUZZ_IMPLEMENTATION=python`), not on the machine of D26/D27. Not reported: the files
+were overwritten by the macOS run below, which is the reported one; the table is kept as the record of this run.
+
+| Interval | Time to recovery: median / mean / min / max (s) | Detection mean (s) | Repair mean (ms) | Failed requests mean (max) | Wrong responses |
+|---|---|---|---|---|---|
+| 0.5 s | 0.319 / 0.308 / 0.103 / 0.538 | 0.230 | 29 | 2.7 (5) | 0 |
+| 2 s | 1.290 / 1.123 / 0.198 / 1.811 | 1.032 | 27 | 10.7 (18) | 0 |
+| 5 s | 2.003 / 2.271 / 0.318 / 4.191 | 2.181 | 27 | 22.2 (41) | 0 |
+
+Deploy gap (v1 stopped to v2 up, consumer gets 502): 0.55-0.57 s mean in every series.
+
+Check against the predictions:
+- detection is spread over the interval, mean close to interval/2 (0.23, 1.03, 2.18 s for 0.25, 1, 2.5 s). The 5 s
+  mean is below interval/2; with 10 runs the standard error of a uniform mean over 0-5 s is about 0.46 s, so this is
+  within sampling noise;
+- repair takes 22-36 ms in every run and does not depend on the interval, as predicted;
+- time to recovery means 0.31, 1.12, 2.27 s against the predicted 0.35, 1.1, 2.6 s; every maximum is below
+  interval + 0.15 s;
+- failed requests follow time to recovery / 0.1 s;
+- 0 wrong responses in all 30 runs, and 100% correct responses after the repair, as predicted.
+
+Reported results (2026-11-23, macOS 15.7.9, x86_64, Python 3.12.0: the machine of D26/D27; same protocol, same
+seed; files `benchmark/results/recovery_i05.md`, `recovery_i2.md`, `recovery_i5.md`, each with `_runs.csv` and
+`_requests.csv`):
+
+| Interval | Time to recovery: median / mean / min / max (s) | Detection mean (s) | Repair mean (ms) | Failed requests mean (max) | Wrong responses |
+|---|---|---|---|---|---|
+| 0.5 s | 0.414 / 0.402 / 0.194 / 0.597 | 0.288 | 36 | 3.4 (5) | 0 |
+| 2 s | 1.279 / 1.094 / 0.227 / 1.699 | 1.006 | 36 | 10.2 (16) | 0 |
+| 5 s | 1.960 / 2.228 / 0.310 / 4.166 | 2.143 | 40 | 20.7 (39) | 0 |
+
+Deploy gap (v1 stopped to v2 up): 0.73, 0.75 and 0.78 s mean (0.67-0.85 s over all runs).
+
+Check against the predictions (all held):
+- time to recovery means 0.40, 1.09, 2.23 s against the predicted 0.35, 1.1, 2.6 s; every maximum (0.60, 1.70,
+  4.17 s) is below interval + 0.15 s;
+- detection means 0.29, 1.01, 2.14 s, close to interval/2. At 0.5 s it is slightly above 0.25 s because the
+  controller waits `interval` after a check finishes, so the real period is the interval plus one spec fetch;
+- repair takes 32-56 ms in every run, independent of the interval;
+- failed requests follow time to recovery / 0.1 s;
+- 0 wrong responses in all 30 runs, and 100% correct responses after the repair.
+The 5 s detection mean is below interval/2 on both machines (2.18 and 2.14 s). The seed is the same, so both runs
+used the same ten random deployment times; the low mean belongs to these ten draws (standard error about 0.46 s),
+not to the controller. On the macOS machine the consumer was broken for less time than the deployment took in
+every run at 0.5 s: the longest time to recovery (0.60 s) is shorter than the shortest deploy gap (0.68 s).
+
+Reading: time to recovery is almost entirely the wait for the next spec check; the repair itself (generation,
+validation against remembered responses, writing the file, reloading the proxy) takes under 60 ms (22-36 ms in
+the container run, 32-56 ms on the macOS machine). The interval
+is therefore the knob that trades recovery time against load on the provider's spec endpoint (one request per
+interval). At 0.5 s the consumer is broken for less time than the deployment itself takes (the deploy gap). The
+consumer never received wrong data: before the repair it got v2's own 404, after it the v1 shape.
+
+### D33: What "microservice architectures" means in this thesis (scope)
+Decision: no multi-service testbed. The unit of repair is one consumer-provider interaction; a microservice
+architecture is many such interactions, and the layer is deployed per interaction, in the position of a sidecar or
+gateway in a service mesh (sidecar pattern: Zhu et al.). This is also why the RQ3 latency is compared with service
+meshes. The controller/proxy split (D28) is the control-plane/data-plane split of a mesh.
+Not shown, and stated under external validity and future work: many services at once, chains of calls, several
+consumers of one provider, and changes spreading through a call graph. The public APIs of the benchmark stand in
+for internal microservice APIs, which are rarely published; public OpenAPI specs are the best available source of
+realistic REST interfaces, which is a limitation, but a defensible one.
+
+### Notes for the discussion and future work (week 9; not built)
+- Traffic-based detection: the proxy already sees the consumer's 404s and non-conforming responses (D29's contract
+  check); using them as a trigger would cut detection to a few requests and would catch changes made without a spec
+  change (D31). It needs thresholds against false alarms (a consumer asking for missing entities also gets 404).
+- Trial period and rollback: watch the repaired endpoints for a number of requests after activation and restore the
+  previous mapping if they still fail. Validation already refuses unconfirmed mappings, so this guards against
+  what validation cannot see (fields absent from the remembered entities).
+- Endpoints the consumer never used before the change cannot be validated (D29); OpenAPI examples could seed the
+  remembered responses.
+- `/_heal/*` has no authentication: the proxy and its admin endpoints must only listen on localhost or behind the
+  mesh's mTLS. Out of scope for the prototype.
+
+### D34: Latency of the self-healing proxy (recording on; protocol and predictions fixed before measuring)
+Question: what does the proxy cost per request in the configuration that heals, i.e. with `HEAL_CONTRACT` set, so
+that it remembers correct responses (D29)? RQ3 (D26, D27) measured the proxy without recording.
+Fix before measuring: the pass-through path parsed every 200 body before checking whether its path is a contract
+endpoint at all. It now checks the path first (`ResponseRecorder.tracks`), so only contract endpoints are parsed
+(test: `test_pass_through_body_of_a_non_contract_path_is_not_parsed`).
+Protocol: the D26 protocol (1,000 sequential requests after 50 warm-up requests, one keep-alive client per series,
+3 repeats, setups interleaved within each repeat), with all setups in one run so that recording on and off are
+compared under the same conditions: `python -m benchmark.latency recording` starts v1, v2 and three proxies itself
+and measures
+- `direct`, `proxy_mapped`, `proxy_passthrough`: the D27 setups (shared client, no recording), repeated in this run;
+- `recording_mapped`, `recording_passthrough`: the same two requests through a proxy with recording on. On the
+  mapped endpoint the rebuilt body is already in memory, so recording adds the contract check and the insert; on
+  `/customers/1` (not a contract endpoint) it adds only the path match;
+- `direct_v1`, `recording_contract_passthrough`: `/users/1` on v1, directly and through a recording proxy with no
+  mapping. This is the state of the self-healing proxy before any change, and the costliest one: the pass-through
+  body is parsed, checked and remembered. Its overhead is computed against `direct_v1`.
+Predictions: the contract check (3 fields) and the insert take microseconds, and parsing the small v1 body tens of
+microseconds, so
+- `recording_mapped` and `recording_passthrough` are within the repeat-to-repeat noise (about 0.2 ms, D27) of
+  `proxy_mapped` and `proxy_passthrough`;
+- the overhead of `recording_contract_passthrough` against `direct_v1` is that of `proxy_passthrough` against
+  `direct` plus at most about 0.05 ms;
+- so the answer to RQ3 does not change: about 2 ms per request, with or without recording.
+
+Results (2026-11-23, macOS 15.7.9, x86_64, Python 3.12.0, the machine of D26/D27; file
+`benchmark/results/latency_recording_http.md`, raw times `latency_recording_http_raw.csv`). Every response was
+HTTP 200 with the expected shape, and the recording proxy had remembered user 1 at the end, so recording was on.
+
+| Setup (median over 3 repeats, ms) | Mean | P50 | P95 | P99 | Overhead mean (P99) | Against |
+|---|---|---|---|---|---|---|
+| direct | 1.219 | 1.145 | 1.624 | 1.945 | | |
+| proxy_mapped | 3.321 | 3.281 | 3.745 | 4.065 | 2.102 (2.120) | direct |
+| recording_mapped | 3.313 | 3.262 | 3.728 | 3.983 | 2.095 (2.038) | direct |
+| proxy_passthrough | 3.169 | 3.143 | 3.610 | 3.875 | 1.950 (1.930) | direct |
+| recording_passthrough | 3.243 | 3.199 | 3.661 | 3.924 | 2.024 (1.979) | direct |
+| direct_v1 | 1.137 | 1.108 | 1.357 | 1.562 | | |
+| recording_contract_passthrough | 3.222 | 3.177 | 3.694 | 4.068 | 2.085 (2.506) | direct_v1 |
+
+Repeat-to-repeat spread of the means: 0.26 ms for `proxy_passthrough` (3.015-3.278), 0.33 ms for
+`recording_contract_passthrough` (3.073-3.402), about 0.2 ms for the others.
+
+Check against the predictions:
+- held: `recording_mapped` is within noise of `proxy_mapped` (mean -0.008 ms), and `recording_passthrough` of
+  `proxy_passthrough` (+0.074 ms, less than the repeat spread);
+- not held as written: the overhead of `recording_contract_passthrough` against `direct_v1` is 0.135 ms above that of
+  `proxy_passthrough` against `direct` (2.085 vs 1.950), not at most 0.05 ms. In absolute times the difference is
+  0.053 ms (3.222 vs 3.169), and the two direct calls differ by 0.08 ms although the two providers are nearly the
+  same app, so part of the 0.135 ms is the baseline, not the recording. Either way the difference is below the
+  repeat spread of 0.26-0.33 ms, so this run cannot separate it from noise; the prediction's bound was too tight
+  for what the protocol can resolve. The tail is wider: P99 overhead 2.506 against 1.930 ms;
+- held: the answer to RQ3 does not change. The proxy adds about 2 ms per request (overhead 1.95-2.10 ms in mean in
+  all five proxy setups), with or without recording, on a 1.1-1.2 ms direct call.
+Answer to RQ3 extended (runtime behaviour): the self-healing configuration costs about 2 ms per request, the same as
+the proxy without recording within what this protocol can measure (about 0.1-0.2 ms at most), and recovers from a
+breaking deployment in interval/2 on average (0.4, 1.1, 2.2 s for 0.5, 2, 5 s), of which the repair itself is
+under 60 ms. The mean does not change with recording, but the tail of the costliest case is wider: when a
+contract endpoint passes through and its body is parsed, checked and remembered, the P99 overhead is 2.5 ms
+instead of 1.9 ms for plain pass-through.

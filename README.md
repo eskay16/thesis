@@ -20,10 +20,12 @@ All decisions, runs and results are recorded in `notes/log.md` (decisions D1-D26
 | `heal/score_pair.py`, `heal/generate.py` | rule-based mapping generator |
 | `heal/llm_prompt.py`, `heal/llm_generate.py`, `heal/prompts/` | LLM mapping generator (prompt versions v1, v2) |
 | `heal/validate.py` | activation rules and value-based validation |
-| `heal/transform.py`, `heal/paths.py`, `proxy/main.py` | the proxy |
+| `heal/transform.py`, `heal/paths.py`, `proxy/main.py` | the proxy (with `POST /_heal/reload` and `GET /_heal/samples`) |
+| `heal/controller.py` | the self-healing controller: watches the provider, generates, validates and activates mappings |
+| `heal/monitor.py` | consumer-contract check and the responses the proxy remembers for validation |
 | `providers/v1.py`, `providers/v2.py`, `specs/` | the two versions of my own example service |
 | `mappings/` | hand-written and generated mappings |
-| `benchmark/` | mutation benchmark: base specs, mutator, data generator, evaluation, latency |
+| `benchmark/` | mutation benchmark: base specs, mutator, data generator, evaluation, latency, time to recovery |
 | `benchmark/results/` | every reported result (Markdown table plus one CSV row per case) |
 | `llm_cache/` | every LLM request and response, keyed by a hash of the request |
 
@@ -56,6 +58,41 @@ python consumer.py
 
 The consumer was written against v1 and calls the proxy on port 8000, which rewrites `/users/{id}` to
 `/customers/{id}` on v2 and rebuilds the v1 response.
+
+## Self-healing at runtime (D28-D33)
+
+The controller closes the loop without manual steps: every `--interval` seconds it fetches the provider's
+OpenAPI spec; when the spec changed and breaks the consumer contract, it generates a mapping, validates it against
+the responses the proxy remembered before the change, writes it to the proxy's mapping file and calls
+`POST /_heal/reload`. Only confirmed mappings are activated; the rest is reported as escalated. Every step is in
+`heal_state/events.jsonl`, every activated mapping in `heal_state/versions/`, every unconfirmed one in
+`heal_state/candidates/`.
+
+```
+uvicorn providers.v1:app --port 8001
+HEAL_MAPPING=heal_state/active.yaml HEAL_TARGET_URL=http://127.0.0.1:8001 HEAL_CONTRACT=specs/v1.json uvicorn proxy.main:app --port 8000
+python -m heal.controller --contract specs/v1.json --provider-url http://127.0.0.1:8001 --proxy-url http://127.0.0.1:8000 --mapping heal_state/active.yaml
+```
+
+`HEAL_CONTRACT` turns on remembering correct responses (without it the proxy is the one measured for RQ3);
+`HEAL_TARGET_URL` lets the proxy start in pass-through before the controller has written a mapping. Now stop v1
+and start `uvicorn providers.v2:app --port 8001`: within one interval the controller repairs the proxy and
+`python consumer.py` works again, unchanged. `--generator heal.llm_generate:generate_mapping` uses the LLM
+generator instead of the rules.
+
+Demo (starts everything, deploys v2 after a few seconds, prints the consumer's and the controller's view live):
+
+```
+python -m benchmark.recovery --demo
+```
+
+Time to recovery (D32; 10 runs per interval, outputs `<out>.md`, `<out>_runs.csv`, `<out>_requests.csv`):
+
+```
+python -m benchmark.recovery --runs 10 --interval 0.5 --out benchmark/results/recovery_i05
+python -m benchmark.recovery --runs 10 --interval 2 --out benchmark/results/recovery_i2
+python -m benchmark.recovery --runs 10 --interval 5 --after 8 --out benchmark/results/recovery_i5
+```
 
 ## Generate a mapping
 
@@ -113,6 +150,13 @@ Then, in a third terminal:
 python -m benchmark.latency http --direct http://127.0.0.1:8002/customers/1 --proxy http://127.0.0.1:8000/users/1 --passthrough http://127.0.0.1:8000/customers/1 --out benchmark/results/latency_shared
 python -m benchmark.latency transform
 python -m benchmark.latency client
+```
+
+The self-healing configuration (recording on, D34) is measured with one command that starts the providers and
+three proxies itself (ports 8000-8004) and interleaves recording on and off in the same run:
+
+```
+python -m benchmark.latency recording
 ```
 
 The current proxy forwards through one shared `httpx.AsyncClient`. The first measurement
